@@ -12,6 +12,10 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import Mock
 
+from flask import Flask
+from flask_login import LoginManager
+from aggregator.blueprints import auth as auth_routes
+
 import pytest
 from joserfc import jwt
 from joserfc.jwk import RSAKey
@@ -819,3 +823,63 @@ def test_settings_page_saves_custom_matching_claim(app):
     browser.post("/admin/settings/sign-in", data=_form(match_claim="email"), base_url="https://reader.example")
     with app.app_context():
         assert oidc_settings.load()["match_claim"] == "email"
+
+
+# Anonymous discovery regressions run without the integration database.
+@pytest.fixture
+def discovery(monkeypatch):
+    app = Flask(__name__)
+    app.config.update(TESTING=True, SECRET_KEY="discovery-test-only")
+    manager = LoginManager(app)
+    manager.user_loader(lambda _id: None)
+    app.register_blueprint(auth_routes.auth, url_prefix="/auth")
+    # Observe the actual login route's presentation data without unrelated
+    # page chrome or a database. All cookie and anonymous-session hooks run.
+    monkeypatch.setattr(auth_routes, "render_template", lambda _template, **values: values)
+    oidc.init_app(app)
+    oidc_settings.reset()
+    yield app
+    oidc_settings.reset()
+
+
+def provider():
+    return {"PROVIDER_NAME": "Example SSO", "AUTO_LOGIN": False,
+            "ALLOW_PASSWORD_LOGIN": True}
+
+
+def test_first_anonymous_visit_discovers_sso_despite_cached_disabled_settings(discovery, monkeypatch):
+    oidc_settings._cache.update(at=oidc_settings.time.monotonic(), value=False)
+    build = Mock(return_value=provider())
+    monkeypatch.setattr(oidc_settings, "_build", build)
+    browser = discovery.test_client(use_cookies=False)
+    response = browser.get("/auth/login")
+    assert response.status_code == 200
+    assert response.json["oidc_enabled"] is True
+    assert response.json["oidc_provider_name"] == "Example SSO"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert discovery.config["SESSION_COOKIE_SECURE"] is True
+    build.assert_called_once_with()
+
+
+def test_transient_read_failure_is_retried_without_login_or_waiting(discovery, monkeypatch):
+    monkeypatch.setattr(oidc_settings.db, "session", Mock())
+    build = Mock(side_effect=[RuntimeError("temporary database failure"), provider()])
+    monkeypatch.setattr(oidc_settings, "_build", build)
+    assert oidc_settings.runtime() is None
+    assert oidc_settings.runtime()["PROVIDER_NAME"] == "Example SSO"
+    assert build.call_count == 2
+
+
+def test_disabled_sso_stays_hidden_and_password_login_available(discovery, monkeypatch):
+    monkeypatch.setattr(oidc_settings, "_build", Mock(return_value=None))
+    response = discovery.test_client(use_cookies=False).get("/auth/login")
+    assert response.json["oidc_enabled"] is False
+    assert response.json["allow_password_login"] is True
+
+
+def test_login_refresh_does_not_restore_password_login_when_disabled(discovery, monkeypatch):
+    config = {**provider(), "ALLOW_PASSWORD_LOGIN": False}
+    monkeypatch.setattr(oidc_settings, "_build", Mock(return_value=config))
+    browser = discovery.test_client(use_cookies=False)
+    assert browser.get("/auth/login").json["allow_password_login"] is False
+    assert browser.post("/auth/login", data={"username": "any", "password": "any"}).status_code == 403

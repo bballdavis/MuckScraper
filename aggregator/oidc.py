@@ -182,7 +182,11 @@ def init_app(app):
     def oidc_cookie_policy():
         # Turned on, OIDC needs HTTPS (its callback is HTTPS), so cookies are
         # Secure and SameSite=Lax; turned off they are back to the app's own.
-        app.config.update(_COOKIE_FLAGS if current_config() else plain_cookies)
+        # Login must discover the provider before any authenticated session exists.
+        # Refresh before choosing cookie flags so rendering and cookies use the
+        # same configuration, even after a worker cached disabled settings.
+        config = current_config(fresh=request.endpoint == "auth.login")
+        app.config.update(_COOKIE_FLAGS if config else plain_cookies)
 
     @app.before_request
     def expire_oidc_session():

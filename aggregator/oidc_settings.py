@@ -246,7 +246,10 @@ def runtime(fresh=False):
             # No table yet on an install that hasn't migrated: passwords only.
             db.session.rollback()
             logger.debug("[oidc] Settings unavailable (%s)", type(error).__name__)
-            value = None
+            # A database/startup failure is not an administrator disabling SSO.
+            # Retry on the next request instead of hiding the provider for 15s.
+            reset()
+            return None
         _cache.update(at=now, value=value or False)
     return _cache["value"] or None
 
