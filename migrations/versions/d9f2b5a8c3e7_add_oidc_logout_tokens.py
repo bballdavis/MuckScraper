@@ -17,6 +17,11 @@ depends_on = None
 
 
 def upgrade():
+    # create_app() and the scheduler run db.create_all(), so a container on the
+    # new code can create this table before the migration runs (the same race
+    # the other table-creating migrations on this chain guard against).
+    if "oidc_logout_tokens" in sa.inspect(op.get_bind()).get_table_names():
+        return
     op.create_table(
         "oidc_logout_tokens",
         sa.Column("handle_hash", sa.String(64), primary_key=True),
