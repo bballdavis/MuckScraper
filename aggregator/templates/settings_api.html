@@ -1,6 +1,6 @@
 {#- Settings › API (admin.api_page,
     blueprints/admin/api_access.py): the API's switch, content policy and
-    limits, pairing codes with a QR for the MuckScroller app, API keys for
+    limits, pairing codes with a QR for apps, API keys for
     any other client, and the devices and keys that can call it. The API
     itself runs in its own container (aggregator/api_app.py). -#}
 {% extends 'settings_base.html' %}
@@ -40,7 +40,7 @@
     <div class="panel-head">
         <div>
             <h2>Pair a device</h2>
-            <p>Creates a one-time code for a user. Scan the QR code with the iPhone camera or in MuckScroller (Settings › Server), and the app fills in this server and the code; or type them. It works once and expires after {{ pairing_minutes }} minutes; no password crosses the internet.</p>
+            <p>Creates a one-time code for a user. Scan the QR code with the phone's camera or in the app's own pairing screen, and the app fills in this server and the code; or type them. An app that is set up for this site's links opens straight from the camera (see the app-links settings in docs/API.md). It works once and expires after {{ pairing_minutes }} minutes; no password crosses the internet.</p>
         </div>
     </div>
     {%- if pairing %}

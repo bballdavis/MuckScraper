@@ -20,11 +20,43 @@ internet. The web app and admin stay on your network.
    the header themselves.
 3. In **Settings › API**, enter the public address
    (`https://api.example.com`), pick a user and press **Create pairing code**.
-4. In MuckScroller, scan the QR code or type the code. The QR code holds a
-   `muckscroller://pair?code=…&server=…&site=…` link, so scanning it also
-   fills in the API's address and the site's (for the links the app shares). The code works once
-   and expires after 10 minutes. The phone gets a device token; no password
-   crosses the internet.
+4. In the app, scan the QR code or type the code. The QR code holds an
+   ordinary link, `https://<site>/pair?code=…&server=…`: the site is the web
+   app's own address, so scanning it fills in the site, the API's address
+   (`server`) and the code. The code works once and expires after 10 minutes.
+   The phone gets a device token; no password crosses the internet.
+
+### Pairing from an app or a script
+
+Anything can pair without the QR code: the code is also shown as text
+(`ABCDE-23456`; the dash is only for reading aloud). Trade it for a token
+with one request, then send the token as `Authorization: Bearer …`:
+
+```
+curl -X POST https://api.example.com/api/v1/devices/pair \
+  -H 'Content-Type: application/json' \
+  -d '{"code": "ABCDE23456", "device_name": "My script"}'
+```
+
+A pairing link is just that code plus addresses, so an app can read it with
+any URL parser: the link's own origin is the site, `server` is the API (the
+site's address when it is left out).
+
+### Opening apps from the link
+
+By default the link opens in the phone's browser, on a small page at
+`/pair` that shows the code to type. To have an installed app take it
+instead, tell the web app which apps are yours in the environment (`.env`):
+
+| Variable | Value | Serves |
+| --- | --- | --- |
+| `ASSOCIATED_APPS` | iOS apps as `<TEAM ID>.<bundle id>`, comma-separated (the older `IOS_APP_IDS` still works) | `/.well-known/apple-app-site-association`, for `/story/*` and `/pair` |
+| `ASSOCIATED_ANDROID_APPS` | Android apps as `<package>:<SHA-256 certificate fingerprint>`, comma-separated | `/.well-known/assetlinks.json` |
+| `APP_SCHEME` | the URL scheme your app registers, such as `myapp` | an **Open in the app** button on `/pair`, for phones that don't hand the link to the app by themselves (it opens `myapp://pair?code=…&server=…&site=…`) |
+
+Each file is served only when its variable is set. The app also has to
+declare the site (iOS: the Associated Domains entitlement, `applinks:<site host>`;
+Android: an intent filter for `https://<site host>/pair`).
 
 ### API keys
 
