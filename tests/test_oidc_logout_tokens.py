@@ -219,3 +219,24 @@ def test_additive_migration_preserves_existing_accounts(app):
             assert OIDCIdentity.query.one().user_id == existing.id
             # Postgres: an open read transaction would block the next DROP.
             db.session.remove()
+
+
+def test_migration_is_a_no_op_when_boot_already_created_the_table(app):
+    """create_app() runs db.create_all(), so on a deploy the table and its
+    index can exist before the migration runs ("already exists" broke it)."""
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).resolve().parents[1] / 'migrations/versions/d9f2b5a8c3e7_add_oidc_logout_tokens.py'
+    spec = importlib.util.spec_from_file_location('logout_migration_twice', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with app.app_context():
+        assert OIDCLogoutToken.query.count() == 0  # the fixture's create_all() built it
+        db.session.remove()
+        for _ in range(2):
+            with db.engine.begin() as connection:
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.upgrade()
