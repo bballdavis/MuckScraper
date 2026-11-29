@@ -293,7 +293,7 @@ def view_article(article_id):
 
 
 @public.route("/ollama-status")
-@public_or_login
+@public_or_login_fragment
 def ollama_status():
     # Unauthenticated route -- never the host/role, which would otherwise leak
     # internal network details (e.g. a LAN IP) to anyone. llm_status_detail_public()
