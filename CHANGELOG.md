@@ -16,6 +16,11 @@ All notable changes to MuckScraper are documented here.
   `/.well-known/assetlinks.json`, and the iOS file now covers `/pair` too
   (`aggregator/app_links.py`, docs/API.md). The pairing-codes endpoint's
   `link` is `null` when neither a site nor an API address is known.
+- **Apps that open links, set in Settings › API.** The iOS and Android apps
+  that open this site's story and pairing links are entered under Settings ›
+  API (and `PATCH /api/v1/admin/api/settings`), so no environment variable or
+  restart is needed; the environment variables still work and are added to
+  what is saved. Entries are checked as they are saved.
 - **Settings in the app.** Everything in the web's Settings, for the
   MuckScroller app to draw as its own screens: every reader's account (email,
   password, web preferences, boosted and pinned sources) under

@@ -20,7 +20,22 @@ def _client():
 
 def _env(**values):
     """A clean environment with only `values` set."""
-    return mock.patch.dict(os.environ, {**{name: "" for name in ENV}, **values})
+    return _Env({**{name: "" for name in ENV}, **values})
+
+
+class _Env:
+    """A clean environment with only `values` set, and nothing saved in Settings › API."""
+
+    def __init__(self, values):
+        self._patches = [mock.patch.dict(os.environ, values), mock.patch.object(app_links, "_saved", lambda key: [])]
+
+    def __enter__(self):
+        for p in self._patches:
+            p.start()
+
+    def __exit__(self, *exc):
+        for p in reversed(self._patches):
+            p.stop()
 
 
 class AppLinksTests(unittest.TestCase):
@@ -54,6 +69,26 @@ class AppLinksTests(unittest.TestCase):
         self.assertEqual(data[0]["target"]["sha256_cert_fingerprints"], ["AA:BB:CC", "DD:EE"])
         self.assertEqual(data[0]["relation"], ["delegate_permission/common.handle_all_urls"])
         self.assertEqual(data[0]["target"]["namespace"], "android_app")
+
+
+class TypedEntriesTests(unittest.TestCase):
+    def test_ios_apps_one_per_line_or_comma_without_repeats(self):
+        self.assertEqual(app_links.parse_ios_apps("ABCDE12345.com.example.app\nXYZ9876543.org.other, ABCDE12345.com.example.app\n"),
+                         ["ABCDE12345.com.example.app", "XYZ9876543.org.other"])
+        self.assertEqual(app_links.parse_ios_apps(""), [])
+
+    def test_ios_apps_say_which_entry_is_wrong(self):
+        for bad in ("com.example.app", "ABCDE12345", "ABCDE1234.com.example.app", "<script>"):
+            with self.assertRaises(ValueError, msg=bad) as error:
+                app_links.parse_ios_apps(f"ABCDE12345.com.example.app\n{bad}")
+            self.assertIn(bad, str(error.exception))
+
+    def test_android_apps_need_a_package_and_a_full_fingerprint(self):
+        good = "com.example.app:" + ":".join(["aa"] * 32)
+        self.assertEqual(app_links.parse_android_apps(good), [good])
+        for bad in ("com.example.app", "com.example.app:AA:BB", "app:" + ":".join(["aa"] * 32)):
+            with self.assertRaises(ValueError, msg=bad):
+                app_links.parse_android_apps(bad)
 
 
 class PairPageTests(unittest.TestCase):

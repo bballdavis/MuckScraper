@@ -10,7 +10,7 @@ from flask_login import current_user
 from markupsafe import Markup
 from sqlalchemy import func
 
-from aggregator import bookmarks, db
+from aggregator import app_links, bookmarks, db
 from aggregator.api import settings as api_settings
 from aggregator.api.auth import CODE_LENGTH, PAIRING_TTL, create_api_key, create_pairing_code
 from aggregator.models import ADMIN_SCOPE, API_SCOPES, ApiDevice, ApiPairingCode, Bookmark, BookmarkSnapshot, User
@@ -107,6 +107,8 @@ def _render(new_key=None):
         limit_labels=LIMIT_LABELS,
         pairing_minutes=int(PAIRING_TTL.total_seconds() // 60),
         storage=_storage_rows(config),
+        env_apps=app_links.env_apps(),
+        env_android_apps=app_links.env_android_apps(),
         capture_live=bookmarks.capture_available(),
         new_key=new_key,
         key_expiry=KEY_EXPIRY,
@@ -168,6 +170,12 @@ def save_api_settings():
     if values["public_url"] and not values["public_url"].startswith(("https://", "http://")):
         flash("The public address must start with https://.", "error")
         return redirect(url_for("admin.api_page"))
+    try:
+        values["associated_apps"] = app_links.parse_ios_apps(request.form.get("associated_apps", ""))
+        values["associated_android_apps"] = app_links.parse_android_apps(request.form.get("associated_android_apps", ""))
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("admin.api_page") + "#links")
     for name in LIMIT_LABELS:
         raw = request.form.get(name, "").strip()
         if not raw.isdigit() or not 1 <= int(raw) <= 100000:
