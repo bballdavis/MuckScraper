@@ -16,7 +16,9 @@ ALWAYS_OPEN = {"auth.login", "auth.logout", "static", "public.robots_txt",
                  # Return from provider sign-out (#40): checks a one-time state, then redirects to sign-in.
                  "auth.oidc_logout_callback",
                # iOS universal-link file (aggregator/app_links.py): Apple fetches it signed out.
-               "apple_app_site_association1", "apple_app_site_association2"}
+               "apple_app_site_association1", "apple_app_site_association2",
+               # Android's equivalent file, and /pair, the page a phone's camera lands on (no session there).
+               "assetlinks", "app_pair_page"}
 # Open to signed-out visitors only when PUBLIC_READ_ACCESS is on (2026-10-04).
 PUBLIC_WHEN_ON = {
     "public.index", "public.headlines_feed", "public.view_story", "public.view_article",
