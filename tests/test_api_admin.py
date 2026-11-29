@@ -218,6 +218,24 @@ class AdminApiTests(unittest.TestCase):
         r = self._call("PATCH", "/admin/api/settings", token, {"limits": {"per_device_per_minute": 500}})
         self.assertEqual(r["data"]["settings"]["limits"]["per_device_per_minute"], 500)
 
+    def test_apps_that_open_links_are_saved_checked_and_served(self):
+        import os
+        from unittest import mock
+        from aggregator import app_links
+        token = self._token()
+        r = self._call("PATCH", "/admin/api/settings", token, {"associated_apps": ["ABCDE12345.com.example.app"]})
+        self.assertEqual(r["data"]["settings"]["associated_apps"], ["ABCDE12345.com.example.app"])
+        r = self._call("PATCH", "/admin/api/settings", token, {"associated_apps": ["nope"]}, status=422)
+        self.assertEqual(r["error"]["field"], "associated_apps")
+        r = self._call("PATCH", "/admin/api/settings", token, {"associated_android_apps": ["nope"]}, status=422)
+        self.assertEqual(r["error"]["field"], "associated_android_apps")
+        with mock.patch.dict(os.environ, {"ASSOCIATED_APPS": "ZZZZZ99999.org.env.app", "IOS_APP_IDS": ""}):
+            with self.app.app_context():
+                self.assertEqual(app_links.app_ids(), ["ABCDE12345.com.example.app", "ZZZZZ99999.org.env.app"])
+            r = self._get("/admin/api", token)
+            self.assertEqual(r["settings"]["env_associated_apps"], ["ZZZZZ99999.org.env.app"])
+        self.addCleanup(self._call, "PATCH", "/admin/api/settings", token, {"associated_apps": []})
+
     def test_oidc_needs_https_before_it_turns_on(self):
         token = self._token()
         r = self._call("PATCH", "/admin/sign-in", token, {"enabled": True, "issuer_url": "https://id.example.com",

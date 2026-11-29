@@ -8,7 +8,7 @@ import requests
 from flask import g, jsonify
 from sqlalchemy import func
 
-from aggregator import appearance_prefs, bookmarks, db, feed_prefs, oidc, oidc_settings, pinned_sources, \
+from aggregator import app_links, appearance_prefs, bookmarks, db, feed_prefs, oidc, oidc_settings, pinned_sources, \
     reading_prefs, secret_box, source_priority
 from aggregator.accounts import email_error, other_active_admins, password_error, username_error
 from aggregator.models import (ADMIN_SCOPE, API_SCOPES, ApiDevice, ApiPairingCode, Bookmark, BookmarkSnapshot,
@@ -378,6 +378,11 @@ def _api_page():
             "full_text": config["full_text"],
             "api_keys": config["api_keys"],
             "public_url": config["public_url"],
+            "associated_apps": config["associated_apps"],
+            "associated_android_apps": config["associated_android_apps"],
+            # Set in the environment instead: shown, but not changed here.
+            "env_associated_apps": app_links.env_apps(),
+            "env_associated_android_apps": app_links.env_android_apps(),
             "limits": {name: config[name] for name in LIMIT_LABELS},
         },
         # A list, beside the limits object, so a client that converts key
@@ -408,7 +413,7 @@ def api_page():
 
 @route("/admin/api/settings", methods=("PATCH",))
 def save_api_settings():
-    """Any of enabled, full_text, api_keys, public_url, limits {name: number}."""
+    """Any of enabled, full_text, api_keys, public_url, associated_apps, associated_android_apps (lists), limits {name: number}."""
     values = v.body()
     config = api_settings.load(fresh=True)
     for name in ("enabled", "full_text", "api_keys"):
@@ -419,6 +424,16 @@ def save_api_settings():
         if address and not address.startswith(("https://", "http://")):
             raise Invalid("The public address must start with https://.", "public_url")
         config["public_url"] = address
+    for name, parse in (("associated_apps", app_links.parse_ios_apps),
+                        ("associated_android_apps", app_links.parse_android_apps)):
+        if name in values:
+            raw = values[name]
+            if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+                raise Invalid("Send a list of strings.", name)
+            try:
+                config[name] = parse("\n".join(raw))
+            except ValueError as error:
+                raise Invalid(str(error), name)
     limits = values.get("limits")
     if limits is not None:
         if not isinstance(limits, dict):

@@ -23,6 +23,12 @@ DEFAULTS = {
     "api_keys": False,
     # The address the phone uses, put into the pairing QR code.
     "public_url": "",
+    # Native apps that open this site's /story and /pair links
+    # (aggregator/app_links.py): iOS "<TEAM ID>.<bundle id>" and Android
+    # "<package>:<SHA-256 cert fingerprint>". Added to what the
+    # ASSOCIATED_APPS / ASSOCIATED_ANDROID_APPS environment variables list.
+    "associated_apps": [],
+    "associated_android_apps": [],
     # Sized for fast scrolling with prefetch: a feed page plus the story
     # details the app loads ahead is a burst of 20-30 requests, a few times
     # a minute. Abuse is still capped well below what the server can take.
@@ -57,6 +63,9 @@ def clean(raw):
             out[name] = raw[name]
     if isinstance(raw.get("public_url"), str):
         out["public_url"] = raw["public_url"].strip()[:300]
+    for name in ("associated_apps", "associated_android_apps"):
+        if isinstance(raw.get(name), list):
+            out[name] = [x.strip()[:200] for x in raw[name] if isinstance(x, str) and x.strip()][:20]
     for name in LIMIT_FIELDS:
         value = raw.get(name)
         if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 100000:

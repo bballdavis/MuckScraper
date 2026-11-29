@@ -47,14 +47,16 @@ site's address when it is left out).
 Apps open from the link itself (universal links on iOS, app links on
 Android), so there is no per-app setting beyond saying which apps are yours.
 Without that, the link opens in the phone's browser, on a small page at
-`/pair` that shows the code to type. Set these in the environment (`.env`):
+`/pair` that shows the code to type. Enter your apps in **Settings › API**
+(applies within 15 seconds, no restart), or set them in the environment
+(`.env`); both are used:
 
-| Variable | Value | Serves |
-| --- | --- | --- |
-| `ASSOCIATED_APPS` | iOS apps as `<TEAM ID>.<bundle id>`, comma-separated (the older `IOS_APP_IDS` still works) | `/.well-known/apple-app-site-association`, for `/story/*` and `/pair` |
-| `ASSOCIATED_ANDROID_APPS` | Android apps as `<package>:<SHA-256 certificate fingerprint>`, comma-separated | `/.well-known/assetlinks.json` |
+| Settings › API field | Environment | Value | Serves |
+| --- | --- | --- | --- |
+| Open links in iOS apps | `ASSOCIATED_APPS` (the older `IOS_APP_IDS` still works) | iOS apps as `<TEAM ID>.<bundle id>`, one per line (comma-separated in the environment) | `/.well-known/apple-app-site-association`, for `/story/*` and `/pair` |
+| Open links in Android apps | `ASSOCIATED_ANDROID_APPS` | Android apps as `<package>:<SHA-256 certificate fingerprint>` | `/.well-known/assetlinks.json` |
 
-Each file is served only when its variable is set. The app also has to
+Each file is served only when at least one app is listed. The same lists are in `GET /api/v1/admin/api` and `PATCH /api/v1/admin/api/settings` (`associated_apps`, `associated_android_apps`, and the read-only `env_associated_apps` and `env_associated_android_apps`). The app also has to
 declare the site (iOS: the Associated Domains entitlement, `applinks:<site host>`;
 Android: an intent filter for `https://<site host>/pair`).
 

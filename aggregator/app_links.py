@@ -3,15 +3,18 @@ the files that let a phone open this site's /story/<id> and /pair links in an
 installed app, and the /pair page the pairing QR code on Settings › API points
 at.
 
-Which apps are set in the environment, and all of it is off until you do:
+Which apps are yours is set in Settings › API (Open links in apps), and can
+also come from the environment; both are used, and all of it is off until one
+is set:
 
-  ASSOCIATED_APPS          iOS apps, "<TEAM ID>.<bundle id>", comma-separated
-                           (IOS_APP_IDS is still read, for installs that set it).
-                           Serves /.well-known/apple-app-site-association. The
-                           app also needs the Associated Domains entitlement
-                           for this host.
-  ASSOCIATED_ANDROID_APPS  Android apps, "<package>:<SHA-256 cert fingerprint>",
-                           comma-separated. Serves /.well-known/assetlinks.json.
+  iOS apps       "<TEAM ID>.<bundle id>". Serves
+                 /.well-known/apple-app-site-association. The app also needs
+                 the Associated Domains entitlement for this host.
+                 Environment: ASSOCIATED_APPS, comma-separated (IOS_APP_IDS is
+                 still read, for installs that set it).
+  Android apps   "<package>:<SHA-256 cert fingerprint>". Serves
+                 /.well-known/assetlinks.json.
+                 Environment: ASSOCIATED_ANDROID_APPS, comma-separated.
 
 Apps open from the https link itself (universal links); there is no per-app
 URL scheme to configure. A phone that doesn't hand the link to an app lands
@@ -28,6 +31,10 @@ LINK_PATHS = ["/story/*", "/pair"]
 _CODE = re.compile(r"^[A-Z0-9]{6,16}$")
 
 
+_IOS_ID = re.compile(r"^[A-Za-z0-9]{10}\.[A-Za-z0-9][A-Za-z0-9.-]*$")
+_ANDROID = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+:([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$")
+
+
 def _listed(*names):
     for name in names:
         values = [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
@@ -36,14 +43,60 @@ def _listed(*names):
     return []
 
 
-def app_ids():
+def _saved(key):
+    """What Settings › API saved. Empty outside the web app, or if the
+    database can't be read: the environment still applies then."""
+    try:
+        from aggregator.api import settings as api_settings
+        return list(api_settings.load()[key])
+    except Exception:
+        try:
+            from aggregator import db
+            db.session.rollback()
+        except Exception:
+            pass
+        return []
+
+
+def _both(saved, from_env):
+    return list(dict.fromkeys(saved + from_env))
+
+
+def env_apps():
     return _listed("ASSOCIATED_APPS", "IOS_APP_IDS")
 
 
+def env_android_apps():
+    return _listed("ASSOCIATED_ANDROID_APPS")
+
+
+def app_ids():
+    return _both(_saved("associated_apps"), env_apps())
+
+
+def parse_entries(text, pattern, what, example):
+    """Entries typed into Settings › API, one per line (commas work too).
+    Raises ValueError saying which one is wrong."""
+    entries = [e.strip() for e in re.split(r"[\n,]+", text or "") if e.strip()]
+    for entry in entries:
+        if not pattern.match(entry):
+            raise ValueError(f"'{entry}' isn't a {what}. It looks like {example}.")
+    return list(dict.fromkeys(entries))
+
+
+def parse_ios_apps(text):
+    return parse_entries(text, _IOS_ID, "iOS app", "ABCDE12345.com.example.app (team ID, a dot, then the bundle id)")
+
+
+def parse_android_apps(text):
+    return parse_entries(text, _ANDROID, "Android app",
+                         "com.example.app:AA:BB:… (package, then the 32-byte SHA-256 certificate fingerprint)")
+
+
 def android_apps():
-    """{package: [fingerprints]} from ASSOCIATED_ANDROID_APPS."""
+    """{package: [fingerprints]} from Settings › API and ASSOCIATED_ANDROID_APPS."""
     apps = {}
-    for entry in _listed("ASSOCIATED_ANDROID_APPS"):
+    for entry in _both(_saved("associated_android_apps"), env_android_apps()):
         package, _, fingerprint = entry.partition(":")
         if package and fingerprint:
             apps.setdefault(package.strip(), []).append(fingerprint.strip().upper())

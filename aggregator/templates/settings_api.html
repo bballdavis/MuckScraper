@@ -206,6 +206,14 @@
         <span><label class="row-label" for="public_url">Public address</label><span class="row-sub">Where the phone reaches the API, e.g. https://api.example.com. Goes into the pairing QR code.</span></span>
         <input type="url" id="public_url" name="public_url" value="{{ config.public_url }}" placeholder="https://" class="wide-input">
     </div>
+    <div class="row" id="links">
+        <span><label class="row-label" for="associated_apps">Open links in iOS apps</label><span class="row-sub">One per line, as <code>TEAM ID.bundle id</code> (<code>ABCDE12345.com.example.app</code>). Lets an app that has this site's address in its Associated Domains open story links and the pairing QR code straight from the camera. Applies within 15 seconds. <code>/.well-known/apple-app-site-association</code> is served only while one is listed.{% if env_apps %} Also set in the environment: {% for a in env_apps %}<code>{{ a }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</span></span>
+        <textarea id="associated_apps" name="associated_apps" rows="3" class="wide-input" spellcheck="false" autocapitalize="off" placeholder="ABCDE12345.com.example.app">{{ config.associated_apps | join('\n') }}</textarea>
+    </div>
+    <div class="row">
+        <span><label class="row-label" for="associated_android_apps">Open links in Android apps</label><span class="row-sub">One per line, as <code>package:SHA-256 certificate fingerprint</code>. Serves <code>/.well-known/assetlinks.json</code>.{% if env_android_apps %} Also set in the environment: {% for a in env_android_apps %}<code>{{ a }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</span></span>
+        <textarea id="associated_android_apps" name="associated_android_apps" rows="3" class="wide-input" spellcheck="false" autocapitalize="off" placeholder="com.example.app:AA:BB:CC:…">{{ config.associated_android_apps | join('\n') }}</textarea>
+    </div>
     {%- for name, label in limit_labels.items() %}
     <div class="row">
         <label class="row-label" for="{{ name }}">{{ label }}</label>
@@ -266,6 +274,7 @@
     .key-token { font-size: 15px; font-weight: 700; word-break: break-all; user-select: all; }
     .key-example { font-size: 12px; word-break: break-all; color: var(--text-muted); }
     .wide-input { width: 320px; max-width: 100%; }
+    textarea.wide-input { font: 13px/1.4 ui-monospace, monospace; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); resize: vertical; }
     .num-input { width: 110px; }
     tr.muted td { color: var(--text-muted); }
 </style>
