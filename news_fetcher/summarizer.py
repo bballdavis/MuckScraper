@@ -322,15 +322,115 @@ def _story_summary_rejection(summary):
     return looks_truncated(text)
 
 
-# Total article text in one story_summary prompt. Prompts over ~13k chars
-# overflowed Ollama's default ~4k-token context (2026-10-02 scan: 6 of 8
-# prompts >= 15k came back empty or cut off, 0 of 215 under 13k), leaving
-# the output no room. 9k of content keeps the whole prompt near 11k.
-STORY_SUMMARY_CONTENT_BUDGET = 9000
-STORY_SUMMARY_EXCERPT_MAX = 1500
+# Total article text in one story_summary prompt. Was 9,000 (1,500 each)
+# while the context was Ollama's ~4k default (2026-10-02 scan: 6 of 8
+# prompts >= 15k came back empty or cut off, 0 of 215 under 13k). The model
+# now runs with a 16k-token context (~55k chars for prompt plus answer), so
+# 20,000 / 3,000 each (Regis, 2026-10-26).
+STORY_SUMMARY_CONTENT_BUDGET = 20000
+STORY_SUMMARY_EXCERPT_MAX = 3000
 # Deep reports take up to 15 articles. Was a flat 300 chars each until
-# 2026-10-08; the 64k context leaves plenty of room for this.
-DEEP_REPORT_CONTENT_BUDGET = 13500
+# 2026-10-08, then 13,500 / 1,500 each until 2026-10-26.
+DEEP_REPORT_CONTENT_BUDGET = 24000
+DEEP_REPORT_EXCERPT_MAX = 3000
+# An article longer than its excerpt also brings its own analysis (or its
+# summary when it has none), both written from up to 24,000 chars of it, so
+# the report sees how long pieces end, not just how they open (Regis,
+# 2026-10-26). Shared out like the excerpts; with both budgets full the
+# prompt is ~43k chars (~11k tokens), inside the 16k context with room for
+# the answer.
+DEEP_REPORT_DIGEST_BUDGET = 16000
+DEEP_REPORT_DIGEST_MAX = 2500
+
+# Big stories (Regis, 2026-11-03): 59 edition stories in 14 days had more than
+# 15 articles and 18 more than 30 (one 138), so the deep report never saw most
+# of their coverage, sometimes a whole side. Above DEEP_REPORT_MAX_FULL
+# articles the newest BIG_STORY_FULL_ARTICLES keep full excerpts (on smaller
+# budgets) and every other article comes in brief: outlet, title and the start
+# of its stored article summary, filed under its side. The briefs share a
+# budget and fall back to the title alone when a story is huge, so the prompt
+# stays about the size of today's largest (~43k chars, ~11k tokens of 16k).
+# No extra LLM calls: the article summaries are already written by then.
+DEEP_REPORT_MAX_FULL = 15
+BIG_STORY_FULL_ARTICLES = 10
+DEEP_REPORT_BIG_CONTENT_BUDGET = 18000
+DEEP_REPORT_BIG_DIGEST_BUDGET = 10000
+DEEP_REPORT_BRIEF_BUDGET = 14000
+STORY_SUMMARY_MAX_FULL = 10
+STORY_SUMMARY_BRIEF_BUDGET = 8000
+BRIEF_MAX = 300
+BRIEF_MIN = 60
+BRIEF_NOTE = ("Articles marked \"In brief\" are earlier coverage of the same story, "
+              "given as a short summary only; the ones with excerpts are the newest.")
+_SUMMARY_LABELS = re.compile(r"\b(The big picture|Why it matters|Quick analysis|What's happening|What's next):\s*", re.I)
+
+
+def article_brief(article):
+    """An article's stored summary as one plain line, without its section labels."""
+    text = _SUMMARY_LABELS.sub("", strip_html(article.summary or ""))
+    return " ".join(text.split())
+
+
+def brief_limits(articles, budget, per_article_max=BRIEF_MAX, minimum=BRIEF_MIN):
+    """{article id: chars of brief text}. Shared out like the excerpts; when a
+    share would be under `minimum` the article gets its title only (0)."""
+    lengths = [len(article_brief(a)) for a in articles]
+    title_cost = sum(len(a.title or "") + 30 for a in articles)
+    limits = _story_summary_excerpt_limits(lengths, budget=max(budget - title_cost, 0),
+                                           per_article_max=per_article_max)
+    return {a.id: (limit if limit and limit >= min(minimum, length) else 0)
+            for a, limit, length in zip(articles, limits, lengths)}
+
+
+def brief_text(article, limit):
+    text = article_brief(article)
+    if not limit or not text:
+        return ""
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
+
+
+def split_full_and_brief(story, max_full, full_count):
+    """(full, brief, excluded): stories up to `max_full` usable articles are
+    unchanged (all full); bigger ones keep the newest `full_count` full and
+    every other article (copies aside) brief.
+
+    The outlier filter only picks the full set. Run over a whole big story it
+    dropped on-topic coverage (24 of 77 on the Alaska ballot story: Peltola's
+    denials, Trump's calls to remove her), since one anchor article can't
+    stand for 80; a stray brief costs a line, a lost side costs the report."""
+    originals = original_articles_for(story)
+    if len(originals) <= max_full:
+        full, excluded = _select_story_prompt_articles(story, limit=max_full)
+        return full, [], excluded
+    full, excluded = _select_story_prompt_articles(story, limit=full_count)
+    from datetime import datetime as _dt
+    taken = {a.id for a in full} | {a.id for a in excluded}
+    brief = sorted((a for a in originals if a.id not in taken),
+                   key=lambda a: getattr(a, "date", None) or _dt.min, reverse=True)
+    return full, brief, excluded
+
+
+def original_articles_for(story):
+    from aggregator.article_copies import original_articles
+    return original_articles(story.articles)
+
+
+def article_digest(article):
+    """The most in-depth text already written about an article: its deep
+    analysis, else its summary, else ''."""
+    return (getattr(article, "deep_analysis", None) or article.summary or "").strip()
+
+
+def deep_report_digest_limits(articles, excerpt_limits, budget=DEEP_REPORT_DIGEST_BUDGET,
+                              per_article_max=DEEP_REPORT_DIGEST_MAX):
+    """{article id: chars of digest to include}, only for articles whose text
+    was cut by the excerpt and that have a digest."""
+    cut = [a for a in articles
+           if article_digest(a)
+           and len(strip_html(a.content or "").strip()) > excerpt_limits.get(a.id, 0)]
+    lengths = [len(article_digest(a)) for a in cut]
+    return dict(zip((a.id for a in cut),
+                    _story_summary_excerpt_limits(lengths, budget=budget, per_article_max=per_article_max)))
 
 
 def _story_summary_excerpt_limits(content_lengths, budget=STORY_SUMMARY_CONTENT_BUDGET,
@@ -372,7 +472,8 @@ def summarize_story(story):
     analysis_type = detect_analysis_type(story)
     persona = get_persona(analysis_type)
 
-    prompt_articles, excluded_articles = _select_story_prompt_articles(story, limit=10)
+    prompt_articles, brief_articles, excluded_articles = split_full_and_brief(
+        story, STORY_SUMMARY_MAX_FULL, STORY_SUMMARY_MAX_FULL)
     readable_articles = [
         article for article in prompt_articles
         if len(strip_html(article.content or "").strip()) >= 200
@@ -407,6 +508,17 @@ def summarize_story(story):
         article_texts.append(text)
 
     combined = "\n\n".join(article_texts)
+    if brief_articles:
+        limits_brief = brief_limits(brief_articles, STORY_SUMMARY_BRIEF_BUDGET)
+        lines = [BRIEF_NOTE]
+        for article in brief_articles:
+            outlet_name = article.outlet.name if article.outlet else (article.source or "Unknown source")
+            line = f"- {outlet_name}: {article.title}"
+            text = brief_text(article, limits_brief.get(article.id))
+            if text:
+                line += f"\n  In brief: {text}"
+            lines.append(line)
+        combined += "\n\n" + "\n".join(lines)
 
     prompt = render_prompt("story_summary", persona=persona, combined=combined)
     if prompt is None:
@@ -420,6 +532,7 @@ def summarize_story(story):
             "analysis_type": analysis_type,
             "persona": persona,
             "prompt_articles": len(prompt_articles),
+            "brief_articles": len(brief_articles),
             "excluded_prompt_articles": len(excluded_articles),
         }
     )
@@ -467,7 +580,9 @@ def generate_deep_report(story):
     right_articles = []
     unrated_articles = []
 
-    prompt_articles, excluded_articles = _select_story_prompt_articles(story, limit=15)
+    prompt_articles, brief_articles, excluded_articles = split_full_and_brief(
+        story, DEEP_REPORT_MAX_FULL, BIG_STORY_FULL_ARTICLES)
+    big_story = bool(brief_articles)
     readable_articles = [
         article for article in prompt_articles
         if len(strip_html(article.content or "").strip()) >= 200
@@ -491,13 +606,28 @@ def generate_deep_report(story):
     contents = [strip_html(a.content or "").strip() for a in prompt_articles]
     excerpt_limits = dict(zip(
         (a.id for a in prompt_articles),
-        _story_summary_excerpt_limits([len(c) for c in contents], budget=DEEP_REPORT_CONTENT_BUDGET),
+        _story_summary_excerpt_limits([len(c) for c in contents],
+                                      budget=DEEP_REPORT_BIG_CONTENT_BUDGET if big_story else DEEP_REPORT_CONTENT_BUDGET,
+                                      per_article_max=DEEP_REPORT_EXCERPT_MAX),
     ))
 
     def excerpt(a):
         return strip_html(a.content or "")[:excerpt_limits.get(a.id, 300)].strip()
 
-    for article in prompt_articles:
+    digest_limits = deep_report_digest_limits(
+        prompt_articles, excerpt_limits,
+        budget=DEEP_REPORT_BIG_DIGEST_BUDGET if big_story else DEEP_REPORT_DIGEST_BUDGET)
+    brief_ids = {a.id for a in brief_articles}
+    brief_char_limits = brief_limits(brief_articles, DEEP_REPORT_BRIEF_BUDGET) if big_story else {}
+
+    def digest(a):
+        limit = digest_limits.get(a.id)
+        if not limit:
+            return ""
+        text = " ".join(article_digest(a).split())
+        return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
+
+    for article in prompt_articles + brief_articles:
         score = article.bias_score
         if score is None and article.outlet:
             score = article.outlet.bias_score
@@ -510,27 +640,35 @@ def generate_deep_report(story):
         else:
             right_articles.append(article)
 
+    def article_lines(a):
+        outlet_name = a.outlet.name if a.outlet else (a.source or "Unknown source")
+        lines = [f"- {outlet_name}: {a.title}"]
+        if a.id in brief_ids:
+            text = brief_text(a, brief_char_limits.get(a.id))
+            if text:
+                lines.append(f"  In brief: {text}")
+            return lines
+        snippet = excerpt(a)
+        if snippet:
+            lines.append(f"  Excerpt: {snippet}")
+        whole = digest(a)
+        if whole:
+            lines.append(f"  Analysis of the whole article: {whole}")
+        return lines
+
     def format_articles(articles, label, include_empty=False):
         if not articles:
             return f"\n{label} Sources:\n- None found in the current source set." if include_empty else ""
         lines = [f"\n{label} Sources:"]
         for a in articles:
-            outlet_name = a.outlet.name if a.outlet else (a.source or "Unknown source")
-            lines.append(f"- {outlet_name}: {a.title}")
-            snippet = excerpt(a)
-            if snippet:
-                lines.append(f"  Excerpt: {snippet}")
+            lines.extend(article_lines(a))
         return "\n".join(lines)
 
     def format_all_articles(articles):
         """Format all articles without bias grouping for non-political analysis."""
         lines = []
         for a in articles:
-            outlet_name = a.outlet.name if a.outlet else (a.source or "Unknown source")
-            lines.append(f"- {outlet_name}: {a.title}")
-            snippet = excerpt(a)
-            if snippet:
-                lines.append(f"  Excerpt: {snippet}")
+            lines.extend(article_lines(a))
         return "\n".join(lines)
 
     # Build prompt based on analysis type
@@ -551,6 +689,7 @@ def generate_deep_report(story):
             f"- Unrated sources found: {len(unrated_articles)}",
         ])
 
+        combined = (BRIEF_NOTE + "\n" + combined) if big_story else combined
         prompt = render_prompt("deep_report.politics", source_availability=source_availability, combined=combined)
 
     elif analysis_type == 'science':
@@ -560,6 +699,7 @@ def generate_deep_report(story):
         if not combined.strip():
             return None
 
+        combined = (BRIEF_NOTE + "\n" + combined) if big_story else combined
         prompt = render_prompt("deep_report.science", combined=combined)
 
     elif analysis_type == 'sports':
@@ -569,6 +709,7 @@ def generate_deep_report(story):
         if not combined.strip():
             return None
 
+        combined = (BRIEF_NOTE + "\n" + combined) if big_story else combined
         prompt = render_prompt("deep_report.sports", combined=combined)
 
     elif analysis_type == 'business':
@@ -578,6 +719,7 @@ def generate_deep_report(story):
         if not combined.strip():
             return None
 
+        combined = (BRIEF_NOTE + "\n" + combined) if big_story else combined
         prompt = render_prompt("deep_report.business", combined=combined)
 
     else:
@@ -588,6 +730,7 @@ def generate_deep_report(story):
         if not combined.strip():
             return None
 
+        combined = (BRIEF_NOTE + "\n" + combined) if big_story else combined
         prompt = render_prompt("deep_report.default", combined=combined)
 
     if prompt is None:
@@ -600,7 +743,9 @@ def generate_deep_report(story):
             "model": MODEL,
             "analysis_type": analysis_type,
             "prompt_articles": len(prompt_articles),
+            "brief_articles": len(brief_articles),
             "excluded_prompt_articles": len(excluded_articles),
+            "articles_with_digest": len(digest_limits),
         }
     )
 
@@ -611,6 +756,16 @@ def generate_deep_report(story):
         logger.info(f"  Generated {analysis_type} deep report for: {story.title[:60]}...")
         return report
     return None
+
+
+# How much of an article the article summary and analysis read. 24,000
+# characters (~6-7k tokens) covers all but ~1 in 150 articles and fits the
+# 16k context. Was 3,000 / 3,500, which on 2026-10-26 A/B cut the later half
+# of long pieces: analyses said "no polling data" for an article that had it.
+# About +2 s per long article. ARTICLE_CONTENT_LIMIT in .env lowers it for a
+# model with a small context (Ollama's old 4k default needs ~3000).
+ARTICLE_SUMMARY_CONTENT_LIMIT = int(os.environ.get("ARTICLE_CONTENT_LIMIT") or 24000)
+ARTICLE_ANALYSIS_CONTENT_LIMIT = ARTICLE_SUMMARY_CONTENT_LIMIT
 
 
 @observe()
@@ -634,7 +789,7 @@ def summarize_article(article):
     analysis_type = detect_analysis_type(article)
     persona = get_persona(analysis_type)
 
-    clean_content = strip_html(article.content)[:3000].strip()
+    clean_content = strip_html(article.content)[:ARTICLE_SUMMARY_CONTENT_LIMIT].strip()
     if not clean_content:
         return None
 
@@ -676,7 +831,7 @@ def generate_article_deep_analysis(article):
         return None
 
     analysis_type = detect_analysis_type(article)
-    clean_content = strip_html(article.content)[:3500].strip()
+    clean_content = strip_html(article.content)[:ARTICLE_ANALYSIS_CONTENT_LIMIT].strip()
     if not clean_content:
         return None
 

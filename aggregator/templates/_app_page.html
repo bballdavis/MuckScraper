@@ -36,6 +36,9 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app_page.css') }}">
     <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
     <script src="{{ url_for('static', filename='js/feed_header.js') }}" defer></script>
+    {% if feed_url %}
+    <link rel="alternate" type="application/rss+xml" title="{{ feed_title or 'RSS Feed' }}" href="{{ feed_url }}">
+    {% endif %}
     {% block head %}{% endblock %}
     <style>
         {% include 'sidebar_styles.html' %}

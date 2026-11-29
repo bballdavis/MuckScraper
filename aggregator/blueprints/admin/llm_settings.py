@@ -18,7 +18,7 @@ from aggregator import db, config_store, secret_box
 from aggregator.permissions import ROLE_ADMIN, role_required
 
 from . import admin
-from ._shared import _load_json_setting
+from ._shared import _load_json_setting, _save_json_setting
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,12 @@ def _provider_rows(states):
 def llm_providers_page():
     from news_fetcher import llm_client as llm
     from news_fetcher.fetch_and_store_articles import AUTO_ARTICLE_DEEP_ANALYSIS_SETTING_KEY
+    from news_fetcher.fetch_and_store_articles.edition_content import (
+        _env_flag, analyze_all_stories_setting,
+    )
+    analyze_all_enabled, analyze_all_source = analyze_all_stories_setting()
+    from news_fetcher.backfill import needs_paid_ack, auto_resume_setting
+    backfill_auto_resume, backfill_auto_resume_source = auto_resume_setting()
 
     tiers = {
         "quality": {
@@ -240,7 +246,78 @@ def llm_providers_page():
         routes=routes,
         embedding_provider=llm.EMBEDDING_PROVIDER,
         auto_article_deep_analysis_enabled=bool(_load_json_setting(AUTO_ARTICLE_DEEP_ANALYSIS_SETTING_KEY)),
+        analyze_all_enabled=analyze_all_enabled,
+        analyze_all_source=analyze_all_source,
+        analyze_all_env=_env_flag("ANALYZE_ALL_STORIES"),
+        backfill_needs_ack=needs_paid_ack(tiers["quality"]["provider"]),
+        backfill_auto_resume=backfill_auto_resume,
+        backfill_auto_resume_source=backfill_auto_resume_source,
+        backfill_auto_resume_env=_env_flag("BACKFILL_AUTO_RESUME"),
     )
+
+
+@admin.route("/settings/llm/analyze-all", methods=["POST"])
+@role_required(ROLE_ADMIN)
+def toggle_analyze_all_stories():
+    """The analyse-all switch. \"reset\" forgets it, so ANALYZE_ALL_STORIES
+    in .env decides again."""
+    from aggregator import db
+    from aggregator.models import AppSetting
+    from news_fetcher.fetch_and_store_articles import ANALYZE_ALL_STORIES_SETTING_KEY
+    if request.form.get("reset") == "true":
+        AppSetting.query.filter_by(key=ANALYZE_ALL_STORIES_SETTING_KEY).delete()
+        db.session.commit()
+        logger.info("[Settings] analyze_all_stories reset to the .env value")
+    else:
+        enabled = request.form.get("enabled") == "true"
+        _save_json_setting(ANALYZE_ALL_STORIES_SETTING_KEY, enabled)
+        logger.info(f"[Settings] analyze_all_stories set to {enabled}")
+    return redirect(url_for("admin.llm_providers_page") + "#analyze-all")
+
+
+@admin.route("/settings/llm/backfill/auto-resume", methods=["POST"])
+@role_required(ROLE_ADMIN)
+def toggle_backfill_auto_resume():
+    """The continue-after-runs switch. "reset" forgets it, so
+    BACKFILL_AUTO_RESUME in .env decides again."""
+    from aggregator import db
+    from aggregator.models import AppSetting
+    from news_fetcher.backfill import AUTO_RESUME_SETTING_KEY
+    if request.form.get("reset") == "true":
+        AppSetting.query.filter_by(key=AUTO_RESUME_SETTING_KEY).delete()
+        db.session.commit()
+        logger.info("[Settings] backfill auto-resume reset to the .env value")
+    else:
+        enabled = request.form.get("enabled") == "true"
+        _save_json_setting(AUTO_RESUME_SETTING_KEY, enabled)
+        logger.info(f"[Settings] backfill auto-resume set to {enabled}")
+    return redirect(url_for("admin.llm_providers_page") + "#backfill")
+
+
+@admin.route("/settings/llm/backfill")
+@role_required(ROLE_ADMIN)
+def backfill_status():
+    """Progress of the summary/analysis backfill, polled by the page."""
+    from news_fetcher import backfill
+    status = backfill.get_status()
+    status["pending_start"] = backfill.get_control().get("command") == "start"
+    return jsonify(status)
+
+
+@admin.route("/settings/llm/backfill", methods=["POST"])
+@role_required(ROLE_ADMIN)
+def backfill_control():
+    """Start (newest or oldest first) or stop the backfill. The scheduler
+    runs it; this only records the request."""
+    from news_fetcher import backfill
+    data = request.get_json(silent=True) or {}
+    if data.get("action") == "stop":
+        ok, message = backfill.request_stop("admin")
+    else:
+        ok, message = backfill.request_start(
+            data.get("order"), "admin", paid_ack=bool(data.get("paid_ack")))
+    logger.info(f"[Settings] backfill {data.get('action', 'start')}: {message}")
+    return jsonify({"ok": ok, "message": message})
 
 
 @admin.route("/settings/llm/test", methods=["POST"])
@@ -250,10 +327,23 @@ def llm_test():
     checked without waiting for the next pipeline run."""
     from news_fetcher import llm_client as llm
 
+    from . import FETCH_RUN_STATUS_KEY
+    from .tools import _is_running_and_fresh
+
     tier = llm.TIER_FAST if (request.get_json(silent=True) or {}).get("tier") == "fast" else llm.TIER_QUALITY
     provider = llm.provider_for_tier(tier)
     if not llm.is_configured(tier):
         return jsonify({"ok": False, "provider": provider, "message": "Not configured."})
+    # A test during a run makes Ollama swap models and skews that run's timings.
+    if _is_running_and_fresh(_load_json_setting(FETCH_RUN_STATUS_KEY)):
+        return jsonify({"ok": False, "provider": provider,
+                        "message": "A pipeline run is in progress. Test again when it finishes."})
+    # A sleeping Ollama box would otherwise make the test wait out its full timeout.
+    if provider == "ollama":
+        entry = next((e for e in llm.llm_status_detail()["providers"] if e["provider"] == "ollama"), None)
+        if entry and not entry["online"]:
+            return jsonify({"ok": False, "provider": provider,
+                            "message": "Ollama is offline (asleep or unreachable)."})
     started = time.monotonic()
     try:
         reply = llm.generate_text("Reply with the single word OK.", timeout=30, tier=tier)

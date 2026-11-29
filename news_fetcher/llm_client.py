@@ -11,6 +11,7 @@
 # LM Studio and Gemini can produce embeddings -- see get_embedding().
 
 import os
+import re
 import time
 import logging
 import threading
@@ -109,6 +110,10 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
 GEMINI_FAST_MODEL = os.environ.get("GEMINI_FAST_MODEL", "") or GEMINI_MODEL
 GEMINI_EMBEDDING_MODEL = os.environ.get("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+GEMINI_MIN_INTERVAL_SECONDS = float(os.environ.get("GEMINI_MIN_INTERVAL_SECONDS", "0"))
+
+_last_gemini_request_time = 0.0
+_gemini_daily_quota_logged = False
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 # No default model name on purpose. This used to default to
@@ -192,7 +197,8 @@ def _sync_config():
 
 def configure(overrides=None):
     """Rebind the provider settings from the environment plus `overrides`
-    ({name: value}; a blank or missing value means "use the environment")."""
+    ({name: value}; a missing name means "use the environment", and so does a
+    blank setting. A blank API key is the exception: it stays blank)."""
     global LLM_PROVIDER, LLM_FAST_PROVIDER, EMBEDDING_PROVIDER
     global OLLAMA_HOST, OLLAMA_FALLBACK_HOST, OLLAMA_MODEL, OLLAMA_FAST_MODEL, EMBEDDING_MODEL
     global LMSTUDIO_HOST, LMSTUDIO_API_KEY, LMSTUDIO_MODEL, LMSTUDIO_FAST_MODEL, LMSTUDIO_EMBEDDING_MODEL
@@ -203,10 +209,14 @@ def configure(overrides=None):
     overrides = overrides or {}
 
     def get(name):
-        value = overrides.get(name)
-        if value is None or not str(value).strip():
-            value = os.environ.get(name, _ENV_DEFAULTS.get(name, ""))
-        return str(value).strip()
+        if name in overrides:
+            value = str(overrides[name] or "").strip()
+            # A blank key is a saved key that can't be decrypted: it must not
+            # quietly give way to the environment's. A blank anything else is
+            # simply "not set here", so the environment's value applies.
+            if value or name.endswith("_API_KEY"):
+                return value
+        return str(os.environ.get(name, _ENV_DEFAULTS.get(name, ""))).strip()
 
     old_hosts = (OLLAMA_HOST, OLLAMA_FALLBACK_HOST)
     old_gemini_key = GEMINI_API_KEY
@@ -652,10 +662,90 @@ def _generate_text_ollama(prompt, timeout, model=None):
     return _ollama_request("generate", _call)
 
 
-def _generate_text_gemini(prompt, timeout, model=None):
+GEMINI_MAX_RETRIES = 2
+
+
+def _parse_gemini_rate_limit(e):
+    code = getattr(e, "code", None)
+    status = getattr(e, "status", None)
+    err_str = str(e)
+
+    is_429 = (
+        code == 429
+        or status == "RESOURCE_EXHAUSTED"
+        or "429" in err_str
+        or "RESOURCE_EXHAUSTED" in err_str
+    )
+    if not is_429:
+        return False, False, 0.0
+
+    details = getattr(e, "details", None) or {}
+    if isinstance(details, dict) and "error" in details:
+        details = details["error"].get("details", [])
+    if not isinstance(details, list):
+        details = [details] if isinstance(details, dict) else []
+
+    quota_ids = []
+    retry_delay = None
+
+    for item in details:
+        if not isinstance(item, dict):
+            continue
+        for violation in item.get("violations", []):
+            if isinstance(violation, dict) and "quotaId" in violation:
+                quota_ids.append(str(violation["quotaId"]))
+        if "quotaId" in item:
+            quota_ids.append(str(item["quotaId"]))
+        if "retryDelay" in item:
+            retry_delay = item["retryDelay"]
+
+    all_quota_str = " ".join(quota_ids) + " " + err_str
+
+    is_daily = bool(
+        re.search(r"per[_-]?day", all_quota_str, re.IGNORECASE)
+        or "daily" in all_quota_str.lower()
+        or "free tier quota exhausted" in all_quota_str.lower()
+    )
+    if is_daily:
+        return True, True, 0.0
+
+    delay_sec = 15.0
+    if retry_delay is not None:
+        if isinstance(retry_delay, (int, float)):
+            delay_sec = float(retry_delay)
+        elif isinstance(retry_delay, str):
+            clean_delay = retry_delay.rstrip("s").strip()
+            try:
+                delay_sec = float(clean_delay)
+            except ValueError:
+                delay_sec = 15.0
+        elif isinstance(retry_delay, dict):
+            sec = retry_delay.get("seconds", 0)
+            nanos = retry_delay.get("nanos", 0)
+            delay_sec = float(sec) + float(nanos) / 1e9
+    else:
+        match = re.search(r'["\']?retryDelay["\']?:\s*["\']?([0-9]+(?:\.[0-9]+)?)\s*s?["\']?', err_str)
+        if match:
+            try:
+                delay_sec = float(match.group(1))
+            except ValueError:
+                pass
+
+    return True, False, delay_sec
+
+
+def _generate_text_gemini(prompt, timeout, model=None, _attempt=0):
+    global _last_gemini_request_time, _gemini_daily_quota_logged
     if not GEMINI_API_KEY:
         return None
+
+    if GEMINI_MIN_INTERVAL_SECONDS > 0:
+        elapsed = time.time() - _last_gemini_request_time
+        if elapsed < GEMINI_MIN_INTERVAL_SECONDS:
+            time.sleep(GEMINI_MIN_INTERVAL_SECONDS - elapsed)
+
     try:
+        _last_gemini_request_time = time.time()
         client = _get_gemini_client()
         response = client.models.generate_content(
             model=model or GEMINI_MODEL,
@@ -669,8 +759,27 @@ def _generate_text_gemini(prompt, timeout, model=None):
             (getattr(meta, "candidates_token_count", None) or 0) + (getattr(meta, "thoughts_token_count", None) or 0),
         )
         text = (response.text or "").strip()
+        _gemini_daily_quota_logged = False
         return text or None
     except Exception as e:
+        is_429, is_daily, delay_sec = _parse_gemini_rate_limit(e)
+        if is_daily:
+            if not _gemini_daily_quota_logged:
+                _gemini_daily_quota_logged = True
+                logger.warning(
+                    "  [llm_client] Gemini daily quota exhausted -- skipping retries and failing fast"
+                )
+            return None
+
+        if is_429 and _attempt < GEMINI_MAX_RETRIES:
+            wait_seconds = min(max(1.0, delay_sec), OPENAI_COMPATIBLE_MAX_RETRY_WAIT_SECONDS)
+            logger.info(
+                f"  [llm_client] Gemini per-minute rate-limited, retrying in {wait_seconds:.0f}s "
+                f"({_attempt + 1}/{GEMINI_MAX_RETRIES})"
+            )
+            time.sleep(wait_seconds)
+            return _generate_text_gemini(prompt, timeout, model=model, _attempt=_attempt + 1)
+
         logger.info(f"  [llm_client] Gemini generate error: {e}")
         return None
 
@@ -712,17 +821,20 @@ def _generate_text_openai_compatible(prompt, timeout, model, provider, _attempt=
             },
             timeout=timeout,
         )
-        if response.status_code == 429 and _attempt < OPENAI_COMPATIBLE_MAX_RETRIES:
+        if response.status_code in (429, 502, 503, 504) and _attempt < OPENAI_COMPATIBLE_MAX_RETRIES:
             # A 429 from these providers is usually a per-minute window rather
             # than a hard quota -- Groq's free tier caps at 6,000 tokens/minute,
             # which a single large summary prompt can exceed on its own -- so
             # waiting it out works, unlike Gemini's per-day quota where a retry
-            # is futile.
+            # is futile. 502/503/504 are transient unavailability (e.g. provider
+            # overload, gateway drops, temporary restarts, or model loading).
+            resp_headers = getattr(response, "headers", None) or {}
+            default_wait = 15 if response.status_code == 429 else 2 * (_attempt + 1)
             wait_seconds = min(
-                float(response.headers.get("Retry-After", 15)) + 1,
+                float(resp_headers.get("Retry-After", default_wait)) + 1,
                 OPENAI_COMPATIBLE_MAX_RETRY_WAIT_SECONDS,
             )
-            logger.info(f"  [llm_client] {label} rate-limited, retrying in {wait_seconds:.0f}s")
+            logger.info(f"  [llm_client] {label} returned HTTP {response.status_code}, retrying in {wait_seconds:.0f}s")
             time.sleep(wait_seconds)
             return _generate_text_openai_compatible(
                 prompt, timeout, model, provider, _attempt=_attempt + 1
@@ -1051,10 +1163,48 @@ def _get_embedding_gemini(text):
         return None
 
 
+# How long an OpenAI-compatible probe result is reused. The summarizer checks
+# status before every call, so without this a run would add a GET per call.
+_OPENAI_COMPATIBLE_PROBE_TTL = 30
+_openai_compatible_probe_cache = {}
+
+
+def _probe_openai_compatible(provider):
+    """Whether an OpenAI-compatible endpoint actually answers (GET {base}/models).
+
+    A configured key used to be taken as "up", but OPENROUTER_HOST can point at
+    a server on the LAN (llama-server, vLLM) that is simply not running: on
+    2026-11-08 the analyse-all step passed its status check while llama-server
+    refused every call. Any HTTP answer except an auth refusal or a 5xx counts
+    as up, so an endpoint without /models (404) or one rate-limiting us (429)
+    is not reported down; a refused or timed-out connection is down.
+    """
+    config = _openai_compatible_config(provider)
+    base = (config["base_url"] or "").rstrip("/")
+    if not base:
+        return False
+    key = (base, config["api_key"])
+    now = time.monotonic()
+    cached = _openai_compatible_probe_cache.get(provider)
+    if cached and cached[0] == key and now - cached[1] < _OPENAI_COMPATIBLE_PROBE_TTL:
+        return cached[2]
+    headers = dict(config["headers"] or {})
+    if config["api_key"]:
+        headers["Authorization"] = f"Bearer {config['api_key']}"
+    try:
+        response = requests.get(f"{base}/models", headers=headers, timeout=_OLLAMA_PROBE_TIMEOUT)
+        online = response.status_code < 500 and response.status_code not in (401, 403)
+    except Exception:
+        online = False
+    _openai_compatible_probe_cache[provider] = (key, now, online)
+    return online
+
+
 def _check_provider_status(provider):
-    """Liveness for one named provider. Ollama and LM Studio are probed over
-    the network; the cloud providers have no cheap health endpoint, so a
-    configured key is the best available signal."""
+    """Liveness for one named provider. Ollama, LM Studio and the
+    OpenAI-compatible endpoints are probed over the network; Gemini and
+    Anthropic have no cheap health endpoint, so a configured key is the best
+    available signal."""
     if provider == "gemini":
         return bool(GEMINI_API_KEY)
     if provider == "anthropic":
@@ -1062,7 +1212,9 @@ def _check_provider_status(provider):
     if provider == "lmstudio":
         return _check_lmstudio_status()
     if provider in OPENAI_COMPATIBLE_PROVIDERS:
-        return bool(_openai_compatible_config(provider)["api_key"])
+        if not _openai_compatible_config(provider)["api_key"]:
+            return False
+        return _probe_openai_compatible(provider)
     return _check_ollama_status()
 
 

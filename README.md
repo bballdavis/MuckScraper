@@ -44,9 +44,9 @@ The latest published edition, with each story's Left / Center / Right coverage c
 ![Grouped Stories in dark mode](screenshots/dark_mode.png)
 
 ### Multi-Source Story View
-One story, 88 articles from 22 outlets: the summary up top, then every source with its outlet's leaning.
+One story, 88 articles from 20 outlets: the summary up top, then how the left, center and right are each covering it.
 ![Story Reader](screenshots/story_reader1.png)
-![Story sources](screenshots/story_reader2.png)
+![How each side is covering it](screenshots/story_reader2.png)
 
 ### Opinion
 Columns are kept out of the news but linked to the story they argue about, filed by the outlet's leaning, each with a one-line stance and a short roundup of what each side is saying.
@@ -92,6 +92,11 @@ muckscraper/
 │   ├── __init__.py                 # App factory
 │   ├── app.py                      # Main Flask entry point
 │   ├── models.py                   # SQLAlchemy models
+│   ├── permissions.py              # Roles (reader, scraper, admin) and public read access
+│   ├── feed_export.py              # RSS 2.0 / JSON Feed output for the story lists
+│   ├── accounts.py                 # Account form validation (profile page, user admin)
+│   ├── oidc.py                     # Optional OpenID Connect sign-in (docs/OIDC.md)
+│   ├── navigation.py               # "Back to Feed" links that return to the list you came from
 │   ├── filters.py                  # Jinja filters and display helpers
 │   ├── constants.py                # Shared constants (AGGREGATORS; TOPICS is dead, topics are DB-backed)
 │   ├── display_time.py             # DISPLAY_TIMEZONE handling for shown dates
@@ -100,9 +105,12 @@ muckscraper/
 │   ├── article_signals.py          # Ingest heuristics: roundup/betting patterns, bias bucketing, independent-source checks
 │   ├── search.py                   # Full-text search (Postgres)
 │   ├── story_view.py               # Story view helpers
+│   ├── story_analysis.py           # Splits a story's analysis into its labelled sections
+│   ├── article_copies.py           # Articles that carry another outlet's text
+│   ├── opinion.py                  # Op/Ed columns linked to stories (read-only helpers)
 │   ├── blueprints/
 │   │   ├── admin/                  # Admin and maintenance routes (package: articles, bulk_actions, config_crud, tools, ...)
-│   │   ├── auth.py                 # Login/logout routes
+│   │   ├── auth.py                 # Sign-in (password or OIDC), sign-out, profile
 │   │   └── public.py               # Public reader routes
 │   ├── static/                     # Shared static assets (css/theme.css holds the colour tokens)
 │   └── templates/                  # Jinja templates
@@ -118,6 +126,7 @@ muckscraper/
 │   ├── quality_report.py           # Read-only quality report for a run
 │   ├── rss_fetcher.py              # RSS ingestion helpers
 │   ├── google_news.py              # Resolves Google News search-feed links to publisher URLs
+│   ├── bylines.py                  # Cleans article bylines from feeds and publisher pages
 │   ├── copy_detector.py            # Marks copied articles (wire copies) within a story
 │   ├── opinion_linker.py           # Links Op/Ed columns to stories, writes opinion roundups
 │   ├── scheduler.py                # Scheduled fetch runner
@@ -132,12 +141,16 @@ muckscraper/
 │   ├── cleanup_duplicates.py       # Utility: deduplicate articles and stories
 │   └── merge_outlets.py            # Legacy script; use Merge Outlets in Admin Tools instead
 ├── tests/                          # Automated tests
+├── screenshots/                    # Images used in this README
+├── screenshots/                    # Images used in this README
 ├── boot.sh                         # Starts gunicorn for the web app
 ├── install.sh                      # First-time setup and upgrades
 ├── bootstrap_admin.py              # Admin user creation script
 ├── docker-compose.yml              # Local stack definition
 ├── Dockerfile                      # The one image for app, scheduler and MCP server
 ├── requirements.txt                # Python dependencies
+├── CHANGELOG.md                    # Release history and upgrade notes
+├── LICENSE                         # MIT licence
 └── .env.sample                     # Example environment configuration
 ```
 
@@ -164,7 +177,7 @@ Recommended deployment:
 
 What the live deployment runs on, as a guide:
 
-- **The Docker stack:** 2 CPU cores and 8 GB of RAM is plenty (the containers use about 1.5 GB between them). Allow about 10 GB of disk for the images, plus the database: about 1 GB for 120,000 articles over six months, including its search indexes.
+- **The Docker stack:** 2 CPU cores and 8 GB of RAM is plenty (the containers use about 1.5 GB between them). Allow about 10 GB of disk for the images, plus the database: about 1.7 GB for 135,000 articles, search columns included.
 - **The LLM:** a GPU makes the difference. A full run makes about 1,200 LLM calls, one after another, so every second per call adds up. The live site uses a 10 GB GPU with `gemma4:12b-it-qat` (`OLLAMA_THINK=false`) and `nomic-embed-text`, both held on the GPU together; a full run of 250-300 new articles takes 25-35 minutes. On a smaller card, `gemma4:e4b-it-qat` (about 3 GB of VRAM) works. Ollama can run on a different machine from the stack (set `OLLAMA_HOST`).
 - **Ollama's context size:** set `OLLAMA_CONTEXT_LENGTH` to at least `16384` on the Ollama server (in its service environment, not in this `.env`). Older Ollama versions default to 4,096 tokens, which cuts off long story-summary prompts. MuckScraper never asks for a context size per call, so the server's setting is what every call gets.
 - **No GPU?** Send the summaries, or everything, to a cloud provider instead; see LLM behavior below.
@@ -231,7 +244,7 @@ Add accounts at **Users** in the account menu (top right). Each has one of three
 
 Everyone can change their own email and password on their **Profile**.
 
-Set `PUBLIC_READ_ACCESS=true` in `.env` to let signed-out visitors read Headlines, All Stories, Grouped Stories (with the topic filters), story pages and article summaries. Search and Fetch still need an account. Signed-out visitors never see scraped full text, scrape details or any button that runs work. It is off by default; after changing it, run `docker compose up -d app`.
+Set `PUBLIC_READ_ACCESS=true` in `.env` to let signed-out visitors read Headlines, All Stories, Grouped Stories (with the topic filters), story pages and article summaries. Search and Fetch still need an account. Signed-out visitors never see scraped full text, scrape details or any button that runs work. It is off by default; after changing it, run `docker compose up -d app`. The RSS and JSON feeds follow the same rule; with public access off, a feed reader can use `FEED_ACCESS_TOKEN` instead (see `.env.sample`).
 
 Dates are shown in the time zone set by `DISPLAY_TIMEZONE` in `.env` (an IANA name such as `America/New_York`; default `UTC`). After changing it, run `docker compose up -d app`; a plain restart doesn't re-read `.env`.
 
@@ -277,6 +290,7 @@ A JSON API runs as its own container with only `/api/v1` routes, so it can sit b
 - Repeats held back unless there is meaningful new coverage
 - Carry-over logic for underfilled editions
 - Publish-time duplicate-story filtering for same-event headline candidates
+- At most two stories from one running story per edition, so one big scandal can't fill the page
 
 ### News fetching
 - Scheduled multi-topic fetches
@@ -304,7 +318,7 @@ A JSON API runs as its own container with only `/api/v1` routes, so it can sit b
 - LLM-assisted borderline match handling
 - AI story headlines for grouped stories
 - Story summaries and deeper reports
-- Per-article summaries and deep analysis for edition articles
+- Per-article summaries and deep analysis for edition articles; optionally (`ANALYZE_ALL_STORIES=true`, or the switch on Settings › LLM providers) for every story on every run, at about 30-40 extra minutes a run
 - Op/Ed kept apart from the news: its own page, opinion RSS feeds, columns linked to the stories they argue about, and a short opinion roundup per story
 - Stable-story skipping so unchanged stories do not keep reprocessing
 
@@ -316,10 +330,11 @@ A JSON API runs as its own container with only `/api/v1` routes, so it can sit b
 - Relative timestamps ("3 hours ago") with the exact local time on hover
 - Light and dark themes
 - Reader, Scraper and Admin accounts, and optional public read-only access
+- RSS 2.0 and JSON Feed for Headlines, All Stories and Grouped Stories (add `.rss` or `.json` to the page address); feeds keep the page's topic, time range and search filters
 
 ### Bias and metadata
 - Outlet bias labels with AllSides or model-based sourcing
-- Topic classification
+- Topic classification; a story's topics are the ones most of its articles share
 - Image capture from upstream feeds
 - Archived edition-story image support for stable published output
 
@@ -441,3 +456,4 @@ Important knobs include:
 
 - **[Langfuse](https://langfuse.com/)** — LLM observability and tracing, invaluable for debugging prompts and iterating on model behavior during development.
 - **[AllSides](https://www.allsides.com/)** — outlet bias ratings that inform MuckScraper's bias labeling. Their commitment to balanced news exposure is very much in the spirit of this project.
+- **[Meilisearch](https://www.meilisearch.com/)** — powered MuckScraper's search from the early days until November 2026, when [bballdavis](https://github.com/bballdavis) moved search into Postgres ([#32](https://github.com/grregis/MuckScraper/pull/32)). It was quick to set up and served the project well while it grew; thanks to its team for a great open-source search engine.

@@ -34,6 +34,7 @@ def sign_in_page():
         secret=oidc_settings.secret_state(),
         key_source=secret_box.key_source(),
         callback_url=_site_url() + url_for("auth.oidc_callback"),
+        logout_callback_url=_site_url() + url_for("auth.oidc_logout_callback"),
         admin_groups=oidc_settings.role_groups(values["role_mapping"], ROLE_ADMIN),
         scraper_groups=oidc_settings.role_groups(values["role_mapping"], ROLE_SCRAPER),
         match_choice=("" if not values["match_claim"] else values["match_claim"]
@@ -60,6 +61,7 @@ def save_sign_in():
         "issuer_url": form.get("issuer_url", "").strip(),
         "client_id": form.get("client_id", "").strip(),
         "redirect_uri": form.get("redirect_uri", "").strip(),
+        "post_logout_redirect_uri": form.get("post_logout_redirect_uri", "").strip(),
         "provider_name": form.get("provider_name", "").strip(),
         "scopes": " ".join(form.get("scopes", "").split()),
         "groups_claim": form.get("groups_claim", "").strip(),

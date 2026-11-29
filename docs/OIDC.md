@@ -27,6 +27,7 @@ logged. A save reaches every web worker within 15 seconds, without a restart.
 | Issuer URL | Must match the provider's `iss` exactly |
 | Client ID, Client secret | From the client you registered |
 | Callback URL | Prefilled with this site's `/auth/oidc/callback` |
+| Sign-out return URL | Optional; also signs out of the provider, see below |
 | Button label | "Sign in with *label*" |
 | Scopes | Space separated; must include `openid` |
 | Groups claim | Defaults to `groups` |
@@ -136,9 +137,30 @@ changes take effect at sign-in, not immediately in existing sessions.
 
 During an OIDC session, the profile explains that identity details are managed
 at the provider and refuses local email/password changes. Sign-out requires a
-CSRF-protected POST. It clears the local session and any remember-me cookie,
-but does not end the provider's own session. RP-initiated or back-channel logout
-is not implemented.
+CSRF-protected POST. It clears the local session and any remember-me cookie
+before requesting optional RP-initiated logout. Fill in **Sign-out return URL**
+(Settings › Sign-in; usually this site's `/auth/oidc/logout/callback`) and
+register that exact callback with the provider to request sign-out at its
+discovered HTTPS end-session endpoint. When it is set, a validated ID token is
+retained encrypted in the `oidc_logout_tokens` table until the application
+session expires. The cookie holds only a random reference. Apply the additive
+database migration before using this option. Encryption uses a
+purpose-specific key derived from `SECRET_KEY`; rotating that key also
+invalidates retained tokens.
+
+Logout consumes the record once and redirects to the provider with
+`id_token_hint`. Authentication responses are not cached and send no referrer.
+The hint appears in the provider logout URL, so provider/proxy access logs
+should redact query strings. No access or refresh tokens are retained. ID tokens
+over 64 KiB are not retained; login and local logout still work.
+
+Expired records are removed on the next provider sign-in or logout. The current
+record is removed on logout, superseding sign-in, or observed session expiry.
+Without a usable record or endpoint, only local logout runs. Sessions created
+before this was turned on need a new sign-in before provider logout is
+available. Providers can still ask for confirmation, and the provider's
+logout flow determines whether global SSO also ends. Back-channel logout is not
+implemented.
 
 ## Verification
 

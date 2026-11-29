@@ -1,6 +1,7 @@
+import secrets
 from datetime import datetime
-from urllib.parse import urlparse
 
+from urllib.parse import urlparse
 from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 from sqlalchemy import func
@@ -62,12 +63,39 @@ def oidc_callback():
 
 @auth.route("/logout", methods=["GET", "POST"])
 def logout():
-    if session.get("auth_method") == "oidc" and request.method != "POST":
+    oidc_session = session.get("auth_method") == "oidc"
+    if oidc_session and request.method != "POST":
         abort(405)
+    provider_logout = None
+    if oidc_session:
+        from aggregator.oidc import current_config, logout_request
+        from aggregator.oidc_logout import consume, discard
+        config = current_config() or {}
+        handle = session.get("oidc_logout_handle")
+        token = consume(handle, session.get("oidc_identity"), config)
+        if handle:
+            discard(handle)
+        provider_logout = logout_request(config, session.get("oidc_end_session_endpoint"), token)
     session.clear()
     logout_user()
     session["oidc_auto_login_paused"] = True
+    if provider_logout:
+        endpoint, state = provider_logout
+        session["oidc_logout_state"] = state
+        return redirect(endpoint)
     return redirect(url_for("public.index"))
+
+
+@auth.route("/oidc/logout/callback", methods=["GET"])
+def oidc_logout_callback():
+    from aggregator.oidc import current_config
+    if not current_config():
+        abort(404)
+    expected = session.pop("oidc_logout_state", "")
+    state = request.args.get("state", "")
+    if not expected or not state or not state.isascii() or len(state) > 128 or not secrets.compare_digest(state, expected):
+        abort(403)
+    return redirect(url_for("auth.login", manual="1"))
 
 
 @auth.route("/profile", methods=["GET", "POST"])
@@ -146,8 +174,11 @@ def profile():
 
 
 def _local_next(value, fallback):
-    """`value` if it is a path on this site, else `fallback`."""
-    if not value or not value.startswith("/") or value.startswith("//") or urlparse(value).netloc:
+    """`value` if it is a path on this site, else `fallback`. Same rules as
+    oidc.safe_next: browsers read a backslash as a slash, so "/\\host" would
+    leave the site."""
+    if (not value or not value.startswith("/") or value.startswith("//")
+            or "\\" in value or any(ord(c) < 32 for c in value) or urlparse(value).netloc):
         return fallback
     return value
 

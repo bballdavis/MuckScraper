@@ -3,11 +3,12 @@
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from aggregator import create_app, db, jobs, scheduler_tasks
 from aggregator.workers import Workers
 from aggregator.article_signals import bias_bucket_for_score, is_independent_source
 from aggregator.models import AppSetting, PipelineSchedule
-from news_fetcher.fetch_and_store_articles import cleanup_old_payloads, ingest_payloads, poll_news_apis_if_due, scheduled_fetches, review_ambiguous_grouping_matches, sync_allsides_ratings, publish_edition, retry_unrated_outlets, clear_stale_single_article_headlines
+from news_fetcher.fetch_and_store_articles import analyze_all_recent_stories, cleanup_old_payloads, ingest_payloads, poll_news_apis_if_due, scheduled_fetches, review_ambiguous_grouping_matches, sync_allsides_ratings, publish_edition, retry_unrated_outlets, clear_stale_single_article_headlines
 from news_fetcher.headline_generator import generate_headlines_for_stale_stories, generate_short_headlines
 from news_fetcher.copy_detector import mark_recent_copies
 from news_fetcher.opinion_linker import link_opinion_and_write_roundups
@@ -28,7 +29,7 @@ from news_fetcher.rss_fetcher import (
     enrich_skewed_stories_with_left_feeds,
     get_skewed_story_ids_for_left_enrichment,
 )
-from news_fetcher import llm_client, nyt_api, pipeline_run
+from news_fetcher import backfill, llm_client, nyt_api, pipeline_run
 from datetime import datetime, timedelta, timezone
 import logging
 import sys
@@ -163,7 +164,8 @@ _QUALITY_STEP_COUNTERS = {
     "edition_publish": (
         "publish_edition",
         (
-            "story_count", "dedupe_skip_count", "mixed_coverage_count",
+            "story_count", "dedupe_skip_count", "running_story_skip_count",
+            "mixed_coverage_count",
             "caps_skipped_bias", "balance_bucket_counts",
         ),
     ),
@@ -1219,7 +1221,42 @@ def stage_publish(run):
         logging.error(f"Error exporting static site: {e}")
         run_metrics["status"] = "partial_error"
         run_metrics["steps"]["static_export"] = {"status": "error", "reason": str(e)}
+
+    # Opt-in (ANALYZE_ALL_STORIES / Settings > LLM providers): summaries and
+    # analyses for every story with new articles, not only edition stories.
+    # Last, on full and fetch-only runs alike, so the edition, export and
+    # posts are never held up by it.
+    _mark_step(run_metrics, "Analysing all recent stories")
+    try:
+        run_metrics["steps"]["analyze_all_stories"] = analyze_all_recent_stories()
+    except Exception as e:
+        db.session.rollback()
+        logging.error(f"Error analysing all recent stories: {e}")
+        run_metrics["status"] = "partial_error"
+        run_metrics["steps"]["analyze_all_stories"] = {"status": "error", "reason": str(e)}
     _finish_run(run)
+
+
+def _shut_down_or_continue_backfill(mark_idle):
+    """End of a run: fire the shutdown webhook, or, when "continue after
+    runs" is on and this run stopped a backfill, keep the box on and start
+    the backfill again. `mark_idle` marks the run finished; the resume is
+    requested only after it, or the backfill would see the run and stop."""
+    try:
+        resume = backfill.resume_wanted()
+    except Exception as e:
+        logging.warning("  [Backfill] Could not check continue-after-runs (%s)", e)
+        resume = False
+    if resume:
+        logging.info("  [Backfill] Continuing the backfill this run stopped; not shutting the Ollama box down")
+    else:
+        _notify_n8n()
+    mark_idle()
+    if resume:
+        ok, message = backfill.request_resume()
+        logging.info("  [Backfill] %s", message)
+        if not ok:
+            _notify_n8n()
 
 
 def _finish_run(run):
@@ -1247,15 +1284,13 @@ def _finish_run(run):
     _notify_fetch_report(fetch_report)
 
     # Notify n8n pipeline is done — triggers Ollama machine suspend
-    _notify_n8n()
-
-    _save_json_setting(FETCH_RUN_STATUS_KEY, {
+    _shut_down_or_continue_backfill(lambda: _save_json_setting(FETCH_RUN_STATUS_KEY, {
         "status": "idle",
         "started_at": run_metrics["started_at"],
         "run_full_pipeline": run_full_pipeline,
         "finished_at": run_metrics.get("finished_at"),
         "timings": run_metrics["timings"],
-    })
+    }))
 
     run.finish(run_metrics.get("status", "ok"))
     logging.info("=== Scheduled fetch run complete ===")
@@ -1300,6 +1335,10 @@ if __name__ == "__main__":
     with app.app_context():
         db.create_all()
         jobs.ensure_schema()
+        # A backfill marked running died with the previous process.
+        backfill.mark_interrupted_at_startup()
+        # A resumed backfill that runs out of work lets the box shut down.
+        backfill.SUSPEND_HOOK = _notify_n8n
 
     # The job queue's worker threads: the pipeline's stages, feed jobs on
     # INGEST_WORKERS threads, AI work (NewsBox first), and everything else
@@ -1490,7 +1529,7 @@ if __name__ == "__main__":
                     "name": job.name,
                     "next_run_at": job.next_run_time.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
                     if job.next_run_time else None,
-                } for job in scheduler.get_jobs() if job.id != "control"]
+                } for job in scheduler.get_jobs() if job.id not in ("control", "backfill_poll")]
                 scheduler_tasks.write_state(started_at, upcoming, workers.all_alive(), schedule["loaded_at"],
                                             workers=workers.status(), restarted=workers.restarted,
                                             requeued=workers.requeued)
@@ -1509,6 +1548,19 @@ if __name__ == "__main__":
         name="Tasks page controls and heartbeat",
         max_instances=1,
         coalesce=True,
+    )
+
+    # Backfill requests from the admin page or the command line. The job only
+    # looks for a request and starts the backfill in its own thread.
+    # APScheduler logs every execution at INFO; keep this one out of the log.
+    logging.getLogger("apscheduler.executors.default").addFilter(
+        lambda record: "Backfill request check" not in record.getMessage())
+    scheduler.add_job(
+        lambda: backfill.poll(app),
+        trigger=IntervalTrigger(seconds=15),
+        id="backfill_poll",
+        name="Backfill request check",
+        replace_existing=True,
     )
 
     logging.info(
