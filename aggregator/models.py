@@ -7,6 +7,25 @@ from datetime import datetime
 from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import deferred
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.schema import CreateColumn
+
+
+# Tests build the schema in SQLite, which has no tsvector or to_tsvector().
+# There the generated search columns become plain TEXT; Postgres DDL is
+# unchanged. Without this, any test calling db.create_all() fails since #32
+# (tests/test_rss_feed_topics.py did).
+@compiles(TSVECTOR, "sqlite")
+def _tsvector_as_text_on_sqlite(type_, compiler, **kw):
+    return "TEXT"
+
+
+@compiles(CreateColumn, "sqlite")
+def _plain_search_columns_on_sqlite(element, compiler, **kw):
+    column = element.element
+    if isinstance(column.type, TSVECTOR):
+        return "%s TEXT" % compiler.preparer.format_column(column)
+    return compiler.visit_create_column(element, **kw)
 from flask_login import UserMixin
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -14,18 +33,38 @@ from werkzeug.security import generate_password_hash, check_password_hash
 # the row's own text so they can never go stale. Weights: A titles, B
 # summaries, C source and deep report, D article text. The stored HTML's tags
 # are dropped by the text parser. Must stay identical to the migration that
-# added them (migrations/versions/a9c4e2f7b1d5_postgres_full_text_search.py).
+# added them (migrations/versions/a9c4e2f7b1d5_postgres_full_text_search.py and c8e1a4d7f2b6_search_unaccent_title_vectors.py).
+# Run before create_all() on a fresh install: the search-vector columns below
+# call immutable_unaccent(), which must exist first (aggregator/app.py
+# init_db). Migration c8e1a4d7f2b6 runs the same statements.
+SEARCH_SETUP_SQL = (
+    "CREATE EXTENSION IF NOT EXISTS unaccent",
+    "CREATE OR REPLACE FUNCTION immutable_unaccent(text) RETURNS text "
+    "LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT "
+    "AS $$ SELECT public.unaccent('public.unaccent', $1) $$",
+)
 STORY_SEARCH_VECTOR_SQL = (
-    "setweight(to_tsvector('english'::regconfig, coalesce(title, '')), 'A') || "
-    "setweight(to_tsvector('english'::regconfig, coalesce(headline, '')), 'A') || "
-    "setweight(to_tsvector('english'::regconfig, coalesce(summary, '')), 'B') || "
-    "setweight(to_tsvector('english'::regconfig, left(coalesce(deep_report, ''), 8000)), 'C')"
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(title, ''))), 'A') || "
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(headline, ''))), 'A') || "
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(summary, ''))), 'B') || "
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(left(coalesce(deep_report, ''), 8000))), 'C')"
 )
 ARTICLE_SEARCH_VECTOR_SQL = (
-    "setweight(to_tsvector('english'::regconfig, coalesce(title, '')), 'A') || "
-    "setweight(to_tsvector('english'::regconfig, coalesce(summary, '')), 'B') || "
-    "setweight(to_tsvector('english'::regconfig, coalesce(source, '')), 'C') || "
-    "setweight(to_tsvector('english'::regconfig, left(coalesce(content, ''), 6000)), 'D')"
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(title, ''))), 'A') || "
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(summary, ''))), 'B') || "
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(source, ''))), 'C') || "
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(left(coalesce(content, ''), 6000))), 'D')"
+)
+
+# Titles alone, for ranking title matches first (aggregator/search.py). Small
+# enough to stay in the row, unlike an article's search_vector. Must stay
+# identical to migration c8e1a4d7f2b6.
+STORY_TITLE_VECTOR_SQL = (
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(title, ''))), 'A') || "
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(headline, ''))), 'A')"
+)
+ARTICLE_TITLE_VECTOR_SQL = (
+    "setweight(to_tsvector('english'::regconfig, immutable_unaccent(coalesce(title, ''))), 'A')"
 )
 
 # Many-to-many junction tables
@@ -153,6 +192,7 @@ class Story(db.Model):
     opinion_roundup_generated_at = db.Column(db.DateTime, nullable=True)
     # Deferred: only search reads it, so loading a story never pulls it in.
     search_vector = deferred(db.Column(TSVECTOR, db.Computed(STORY_SEARCH_VECTOR_SQL, persisted=True)))
+    title_vector = deferred(db.Column(TSVECTOR, db.Computed(STORY_TITLE_VECTOR_SQL, persisted=True)))
 
     topics   = db.relationship("Topic",   secondary=story_topics,  back_populates="stories")
     articles = db.relationship("Article", backref="story", lazy=True)
@@ -240,6 +280,15 @@ def _stamp_deep_report(story, value, oldvalue, initiator):
     if value and value != oldvalue:
         story.deep_report_generated_at = datetime.utcnow()
 
+# create_all() (tests, fresh installs that skip init_db) must find
+# immutable_unaccent() before it builds the generated search columns.
+@db.event.listens_for(Story.__table__, "before_create")
+def _create_search_functions(target, connection, **kw):
+    if connection.dialect.name == "postgresql":
+        for statement in SEARCH_SETUP_SQL:
+            connection.execute(db.text(statement))
+
+
 class Article(db.Model):
     __tablename__ = "articles"
     __table_args__ = (
@@ -307,6 +356,7 @@ class Article(db.Model):
     image_focus_y = db.Column(db.Float, nullable=True)
     image_focus_at = db.Column(db.DateTime, nullable=True)
     search_vector = deferred(db.Column(TSVECTOR, db.Computed(ARTICLE_SEARCH_VECTOR_SQL, persisted=True)))
+    title_vector = deferred(db.Column(TSVECTOR, db.Computed(ARTICLE_TITLE_VECTOR_SQL, persisted=True)))
 
     topics = db.relationship("Topic", secondary=article_topics, back_populates="articles")
     copy_of = db.relationship("Article", remote_side=[id], foreign_keys=[copy_of_id])
@@ -516,6 +566,17 @@ class OIDCIdentity(db.Model):
     subject = db.Column(db.String(255), nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     user = db.relationship(User, backref=db.backref("oidc_identities", cascade="all, delete-orphan"))
+
+
+class OIDCLogoutToken(db.Model):
+    """One encrypted ID token per optional provider-logout session."""
+    __tablename__ = "oidc_logout_tokens"
+
+    handle_hash = db.Column(db.String(64), primary_key=True)
+    identity_key = db.Column(db.String(64), db.ForeignKey("oidc_identities.identity_key", ondelete="CASCADE"), nullable=False)
+    client_id = db.Column(db.Text, nullable=False)
+    encrypted_token = db.Column(db.Text, nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
 
 
 

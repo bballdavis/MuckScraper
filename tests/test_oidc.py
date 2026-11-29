@@ -17,7 +17,7 @@ from joserfc import jwt
 from joserfc.jwk import RSAKey
 
 from aggregator import create_app, db, oidc, oidc_settings
-from aggregator.models import AppSetting, ConfigSetting, OIDCIdentity, User
+from aggregator.models import AppSetting, ConfigSetting, OIDCIdentity, OIDCLogoutToken, User
 from aggregator.oidc import identity_key
 
 
@@ -563,6 +563,8 @@ def test_identity_migration_preserves_existing_accounts(app):
         user_id = user.id
         # Postgres: the session's read lock on users would block the DROP.
         db.session.remove()
+        # The provider-logout token table points at identities, so it goes first.
+        OIDCLogoutToken.__table__.drop(db.engine)
         OIDCIdentity.__table__.drop(db.engine)
         path = Path(__file__).resolve().parents[1] / 'migrations/versions/a958c3be014a_add_oidc_identities.py'
         spec = importlib.util.spec_from_file_location('identity_migration', path)

@@ -30,6 +30,7 @@ from news_fetcher.scraper import scrape_article
 from news_fetcher.story_grouper import find_or_create_story
 from news_fetcher.topic_classifier import classify_article
 from news_fetcher.workpool import map_in_app
+from .story_topics import refresh_story_topics
 from .outlets import normalize_source_name, source_name_from_url
 
 logger = logging.getLogger(__name__)
@@ -637,16 +638,20 @@ def _store_prepared(candidates, metrics, stories_touched, outlet_names):
         if story not in recent_stories:
             recent_stories.append(story)
 
-        # The source's sections, or the classifier's (both found before the lock)
+        # The source's sections, or the classifier's (both found before the
+        # lock). These are the article's own topics; the story's are
+        # recomputed from its articles once it joins
+        # (story_topics.refresh_story_topics, 2026-11-17).
         from aggregator.models import Topic as TopicModel
+        article_topics = []
         for classified_name in classified_topic_names:
             classified_topic = TopicModel.query.filter_by(name=classified_name).first()
             if not classified_topic:
                 classified_topic = TopicModel(name=classified_name)
                 db.session.add(classified_topic)
                 db.session.flush()
-            if classified_topic not in story.topics:
-                story.topics.append(classified_topic)
+            if classified_topic not in article_topics:
+                article_topics.append(classified_topic)
 
         scraped_content = scrape_result.content
         if scraped_content:
@@ -710,13 +715,10 @@ def _store_prepared(candidates, metrics, stories_touched, outlet_names):
         story.articles.append(new_article)
         db.session.add(new_article)
 
-        # Tag the article with its own topics, not all of the story's: the
-        # API's section is the topic most of a story's articles carry
-        # (aggregator/api/serializers.py _section), so one off-angle article
-        # can't relabel the story.
-        for t in story.topics:
-            if t.name in classified_topic_names and t not in new_article.topics:
-                new_article.topics.append(t)
+        # The article keeps its own topics; it no longer inherits the
+        # story's whole list (that snowballed big stories into every topic).
+        new_article.topics = list(article_topics)
+        refresh_story_topics(story)
 
         # Headlines are no longer generated here. They run in one batch pass
         # (generate_headlines_for_stale_stories) after grouping settles, so the

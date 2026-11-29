@@ -122,82 +122,6 @@ All notable changes to MuckScraper are documented here.
   & Arts, The Guardian Culture, Variety. Migration `f3c8a1e6d2b9` only
   inserts feeds that are missing.
 
-### Fixed
-- **Stories marked read leave NewsBox for good.** `GET /api/v1/me/newsbox`
-  now leaves out stories the reader has marked read, and their unread count,
-  so the app no longer brings them back when its copy of the read list (only
-  its first page after a refresh) forgets them. Unread or Undo puts them back.
-
-### Changed
-- **Mobile API: Trending, Latest and Controversial for each section.**
-  `GET /api/v1/headlines` takes `topic=`, giving that section's own stories
-  in the three views, with counts and `hidden_read` for the section (the
-  same one-third rule as the section pages). An unknown topic is a 404. Without `topic` it is Headlines as before.
-- **Story photos crop around their subject.** Each recent article photo gets
-  a focal point (where a face or the most eye-catching part is), found every
-  10 minutes from a 96px copy of the photo: spectral-residual saliency plus a
-  skin-tone map, no model (`news_fetcher/image_focus.py`, Pillow and numpy).
-  Web cards set CSS `object-position` from it, and `/api/v1` story and
-  article images carry `image_focus` (`{x, y}`, 0 to 1 from the left and
-  top, or null for the center) so the app crops around it too. Migration
-  `b6e2f9c4a8d1` adds `articles.image_focus_x`, `_y` and `_at`; photos older
-  than 3 days keep the center.
-- **Sections show their own stories.** A section page (site, `GET
-  /api/v1/stories?topic=` and NewsBox section rules) lists a story only when
-  at least a third of its articles carry that topic. A big story collects
-  every topic any of its articles was classified under, so Sports, Sci/Tech
-  and Other used to fill up with the same stories Headlines leads with
-  (`aggregator/sections.py`). An empty section page now says "No Sports
-  stories in the last 24 hours" with a link to all time.
-- **Story photos match the story.** A story's card photo (site cards and
-  `image_url` in `/api/v1`) is now the photo of the article whose title best
-  matches the story headline and the other outlets' titles, not the newest
-  article's. A late off-angle piece (a Washington reaction story with a Trump
-  photo on a Brazil election) no longer takes over the card. A headline word
-  in the photo's file name, a wire photo several outlets ran, and a high
-  reporting grade also count; ties go to the newest
-  (`aggregator/story_image.py`).
-- **Mobile API: a story's section is the one most of its articles share.**
-  New articles are tagged with their own topics rather than all of the
-  story's, and a card's `section` is the topic most of its articles carry,
-  so one US-angle article no longer files a foreign election under US
-  Politics. Articles stored before this carry every topic the story had
-  when they arrived, which favors the story's first topic.
-- **Mobile API: section lists say what's trending.** `GET /api/v1/stories`
-  cards carry `why`, Trending's "4 outlets in 6h", or null when no outlet
-  reported the story in the last 6 hours, so the iOS app shows it on every
-  section list as it does on Headlines.
-- **Swipe deck: most sources first.** The app's Swipe deck
-  (`GET /api/v1/me/deck`) now puts the stories covered by the most outlets
-  first and works down, with better-graded outlets (reporting grade)
-  breaking ties. Before, the edition's headlines came first and then the
-  week's other stories newest first, so once the headlines were summarized
-  the deck was mostly fresh one-article stories.
-- **Multi-source analysis is Left / Center / Right for general stories too.**
-  A general story (not science, sports or business) with at least one
-  bias-rated source now gets the left / center / right breakdown instead
-  of Why it matters / Key details / Different perspectives. Stories with no
-  rated sources keep the general format. Existing analyses are unchanged
-  until they are regenerated.
-- **Regenerate once new sources arrive.** On the story page a generated
-  executive summary or multi-source analysis can be run again, from the
-  rail or beside its heading, only when sources have been fetched into the
-  story since it was written; the tooltip says how many. The analysis now
-  records when it was written (`stories.deep_report_generated_at`).
-- **AI task progress is a toast.** Generating a summary or analysis shows a
-  toast at the bottom of the screen ("Generating multi-source analysis…")
-  instead of a box at the top of the page, on the story, article and story
-  list pages.
-- **Story page generate buttons act as one.** The round rail button and the
-  button beside the section heading start the same task, so both go busy
-  together and come back together. The section's "not generated yet" line
-  changes to "Generating…" so the feedback sits where the result will
-  appear.
-- **Breaking News reaches back 12 hours.** The bar (and `/api/v1/breaking`)
-  shows the newest breaking headlines from the last 12 hours instead of 3,
-  so it no longer sits empty for most of the night.
-
-### Added
 - **Mobile API sends the analysis in sections.** `GET /api/v1/stories/{id}`
   now includes `analysis_sections`: the multi-source analysis split into
   its labelled parts, each with a `kind` (lead, left, center, right, next or
@@ -337,6 +261,74 @@ All notable changes to MuckScraper are documented here.
   environment.
 
 ### Changed
+- **Mobile API: Trending, Latest and Controversial for each section.**
+  `GET /api/v1/headlines` takes `topic=`, giving that section's own stories
+  in the three views, with counts and `hidden_read` for the section (the
+  same one-third rule as the section pages). An unknown topic is a 404. Without `topic` it is Headlines as before.
+- **Story photos crop around their subject.** Each recent article photo gets
+  a focal point (where a face or the most eye-catching part is), found every
+  10 minutes from a 96px copy of the photo: spectral-residual saliency plus a
+  skin-tone map, no model (`news_fetcher/image_focus.py`, Pillow and numpy).
+  Web cards set CSS `object-position` from it, and `/api/v1` story and
+  article images carry `image_focus` (`{x, y}`, 0 to 1 from the left and
+  top, or null for the center) so the app crops around it too. Migration
+  `b6e2f9c4a8d1` adds `articles.image_focus_x`, `_y` and `_at`; photos older
+  than 3 days keep the center.
+- **Sections show their own stories.** A section page (site, `GET
+  /api/v1/stories?topic=` and NewsBox section rules) lists a story only when
+  at least a third of its articles carry that topic. A big story collects
+  every topic any of its articles was classified under, so Sports, Sci/Tech
+  and Other used to fill up with the same stories Headlines leads with
+  (`aggregator/sections.py`). An empty section page now says "No Sports
+  stories in the last 24 hours" with a link to all time.
+- **Story photos match the story.** A story's card photo (site cards and
+  `image_url` in `/api/v1`) is now the photo of the article whose title best
+  matches the story headline and the other outlets' titles, not the newest
+  article's. A late off-angle piece (a Washington reaction story with a Trump
+  photo on a Brazil election) no longer takes over the card. A headline word
+  in the photo's file name, a wire photo several outlets ran, and a high
+  reporting grade also count; ties go to the newest
+  (`aggregator/story_image.py`).
+- **Mobile API: a story's section is the one most of its articles share.**
+  New articles are tagged with their own topics rather than all of the
+  story's, and a card's `section` is the topic most of its articles carry,
+  so one US-angle article no longer files a foreign election under US
+  Politics. Articles stored before this carry every topic the story had
+  when they arrived, which favors the story's first topic.
+- **Mobile API: section lists say what's trending.** `GET /api/v1/stories`
+  cards carry `why`, Trending's "4 outlets in 6h", or null when no outlet
+  reported the story in the last 6 hours, so the iOS app shows it on every
+  section list as it does on Headlines.
+- **Swipe deck: most sources first.** The app's Swipe deck
+  (`GET /api/v1/me/deck`) now puts the stories covered by the most outlets
+  first and works down, with better-graded outlets (reporting grade)
+  breaking ties. Before, the edition's headlines came first and then the
+  week's other stories newest first, so once the headlines were summarized
+  the deck was mostly fresh one-article stories.
+- **Multi-source analysis is Left / Center / Right for general stories too.**
+  A general story (not science, sports or business) with at least one
+  bias-rated source now gets the left / center / right breakdown instead
+  of Why it matters / Key details / Different perspectives. Stories with no
+  rated sources keep the general format. Existing analyses are unchanged
+  until they are regenerated.
+- **Regenerate once new sources arrive.** On the story page a generated
+  executive summary or multi-source analysis can be run again, from the
+  rail or beside its heading, only when sources have been fetched into the
+  story since it was written; the tooltip says how many. The analysis now
+  records when it was written (`stories.deep_report_generated_at`).
+- **AI task progress is a toast.** Generating a summary or analysis shows a
+  toast at the bottom of the screen ("Generating multi-source analysis…")
+  instead of a box at the top of the page, on the story, article and story
+  list pages.
+- **Story page generate buttons act as one.** The round rail button and the
+  button beside the section heading start the same task, so both go busy
+  together and come back together. The section's "not generated yet" line
+  changes to "Generating…" so the feedback sits where the result will
+  appear.
+- **Breaking News reaches back 12 hours.** The bar (and `/api/v1/breaking`)
+  shows the newest breaking headlines from the last 12 hours instead of 3,
+  so it no longer sits empty for most of the night.
+
 - **The Mobile API is now just the API** (Settings › API at
   `/admin/settings/api`; the old address redirects), with client-neutral
   names: NewsBox origins `swiped` and `auto` are now `requested` and
@@ -460,7 +452,25 @@ All notable changes to MuckScraper are documented here.
   password changes opening in place, feed defaults on the right as
   segmented choices, chips and a switch.
 
+- Headlines can be written from titles with their publication dates
+  (`{dated_titles}` in the headline prompt), and a headline that copies the
+  prompt's own example wording is rejected. The default prompt is unchanged.
+- Topics: an article keeps its own topics instead of inheriting its story's
+  whole list, and a story's topics are the ones at least a quarter of its
+  articles share (small stories keep them all). Before, big stories collected
+  every topic any article had and passed them on, so a story about a
+  nationwide flight ground stop ended up under Sports.
+- An edition carries at most two stories from one running story. Stories
+  count as one running story when their headlines share a name (a person,
+  company or place, not a party, institution or US state) and their articles
+  are alike. One scandal had taken five of an edition's 20 places.
+
 ### Fixed
+- **Stories marked read leave NewsBox for good.** `GET /api/v1/me/newsbox`
+  now leaves out stories the reader has marked read, and their unread count,
+  so the app no longer brings them back when its copy of the read list (only
+  its first page after a refresh) forgets them. Unread or Undo puts them back.
+
 - **Headlines card actions on one row.** "Coverage & Analysis" and the
   summary and analysis indicators sit on one row, all 40px tall, with icons
   filling about half the height; the story list rail's icons fill about half its
@@ -482,6 +492,194 @@ All notable changes to MuckScraper are documented here.
   pipeline runs still never overlap (a scheduled hour during one is skipped).
   RSS feeds are now fetched with a timeout: feedparser had none, and one
   stalled feed held the startup run (and the poller behind it) for hours.
+- Backfill: "Continue after runs" (Settings > LLM providers, or
+  `BACKFILL_AUTO_RESUME=true`; off by default). When a scheduled run stops the
+  backfill, it starts again when the run ends, in the same order, and the
+  end-of-run webhook that shuts the Ollama machine down (`N8N_WEBHOOK_URL`) is
+  skipped. Once the backfill has nothing left to do it sends that webhook
+  itself. A backfill you stop yourself stays stopped. Command line:
+  `python -m news_fetcher.backfill auto-resume on|off|reset`.
+- RSS 2.0 and JSON Feed 1.1 feeds for Headlines, All Stories and Grouped
+  Stories (#46, thanks @parkfour): add `.rss` or `.json` to the page address,
+  or `?format=rss`, and the feed keeps the page's topic, time range and search
+  filters. Pages link their feed for feed readers to find. Feeds follow the
+  same access rule as the pages: open when `PUBLIC_READ_ACCESS` is on;
+  otherwise they need an account or a `FEED_ACCESS_TOKEN` (sent as
+  `Authorization: Bearer <token>`, or `?token=`). `ENABLE_FEED_EXPORT=false`
+  turns them off.
+
+- An edition no longer drops a story as a "duplicate" of an unrelated one
+  because two of their article titles look alike (a newsletter title covering
+  two stories, or two events in one place); near-identical titles now also
+  need the stories' articles to be alike, as shared title words already did.
+- Published editions stay as they went out. A past edition is re-exported
+  only to fill in a story that had no text yet (after an LLM outage), not
+  every time one of its stories gains articles and is rewritten; that had
+  put a regenerated headline back on a hand-corrected page.
+- "Back" links no longer nest: a page passes on the page it came from, but
+  not that page's own back link. Two pages linking to each other (a story and
+  its op-ed columns) used to build ever-longer new addresses, and a crawler
+  walked thousands of them. The app also serves a `robots.txt` that keeps
+  well-behaved crawlers off those back-link copies.
+  Old nested addresses now redirect once to their one-level form.
+- The running-story cap no longer links stories just because their headlines
+  name the same holiday ("Thanksgiving" had tied an insurer's tech outage to
+  the Macy's parade).
+
+## [1.2.0] - 2026-11-12
+
+### Upgrading
+- **Run `./install.sh` between fetches.** It applies one migration, which only
+  adds the `config_settings` table, and generates `CONFIG_ENCRYPTION_KEY` in
+  `.env` if it's missing.
+- **Back up `CONFIG_ENCRYPTION_KEY` separately from the database.** It
+  encrypts API keys saved in Settings; without the same key they can't be read
+  and have to be entered again. Installs that keep their keys in `.env` are
+  unaffected.
+- Nothing you configured is changed or discarded. Saving keys in Settings is
+  optional.
+
+### Added
+- **API keys can be saved in Settings** (#38, thanks @bballdavis). Provider and
+  source keys (NewsAPI, GNews, the LLM providers) entered by an admin are
+  encrypted with `CONFIG_ENCRYPTION_KEY` before they're stored, and pages only
+  ever show the last four characters. Keys in `.env` keep working, and nothing
+  is imported from it automatically. Recovery notes in
+  `docs/SAVED_SECRETS.md`.
+- **Compact story cards and one place for feed filters** (#34, thanks
+  @bballdavis). Filters sit beside the search box as removable chips, and
+  "Save as my default" keeps them per account (signed-out visitors get the
+  built-in defaults). Cards without a photo show the outlet name, and the less
+  common card actions are in a ⋯ menu.
+- **Backfill summaries and analysis** for stories already in the database
+  (Settings > LLM providers, or `docker compose exec scheduler python -m
+  news_fetcher.backfill start [--oldest]`). Newest or oldest stories first;
+  writes missing article summaries and analyses, story summaries and deep
+  reports. Runs in the scheduler between pipeline runs: it stops by itself
+  10 minutes before the next run and can be stopped at any point without
+  losing work. A hosted provider (Gemini, Groq, a non-local OpenAI-compatible
+  endpoint) needs a confirmation first, since it makes several calls per
+  story.
+
+### Changed
+- **Editions pick from stories that are still being covered.** A story used to
+  qualify only if it was created in the last 3 days, so a long-running story
+  dropped out on day 4 however much new coverage it got. Now a story qualifies
+  when it gained an article in the last 3 days and started within 7. A story
+  from the previous edition still needs new articles to run again. Without the
+  headline-ranking plugin, candidates are ordered by their newest article.
+- **Western system fonts first, with kerning on** (#44, thanks @parkfour), which
+  fixes the odd spacing around curly quotes on some systems.
+- **The test suite is in the repository** and runs with `DATABASE_URL=sqlite://`
+  in a throwaway container; no test touches your database.
+
+### Fixed
+- **A failed rewrite no longer blanks a story.** When the LLM was down partway
+  through a run, a story due for a new summary lost its old summary and deep
+  report. They now stay until the replacements are written, and the story is
+  retried next run.
+- **OpenAI-compatible endpoints are actually checked.** One with an API key
+  set counted as up even when the server was down. It's now probed
+  (`GET /models`, 5 s timeout), so a dead server skips the LLM steps cleanly.
+- **Brief 502/503/504 errors from OpenAI-compatible endpoints are retried**
+  (#45, thanks @parkfour) instead of failing the call.
+- **A stalled RSS feed no longer hangs the run.** Feeds are downloaded with a
+  timeout (10 s to connect, 20 s of silence); a stall fails like any other
+  error and the feed's fallback is used.
+
+## [1.1.0] - 2026-11-05
+
+### Upgrading
+- **Run `./install.sh` between fetches.** It applies four migrations. The
+  Postgres search one rewrites and locks the `articles` and `stories` tables
+  while it runs: about 90 seconds for 132,000 articles in testing, roughly a
+  minute or two per 100,000 articles. The other three only add a table or a
+  column.
+- **Meilisearch is gone.** Search now runs in PostgreSQL (see Changed). Remove
+  the Meilisearch service and any `MEILI_*` variables from custom Compose
+  overrides and `.env`. Once you've checked search works, you can delete the
+  old Meilisearch container and its `meili_data` directory.
+- Nothing you configured is changed or discarded. Every new feature below is
+  off until you turn it on.
+
+### Added
+- **Optional OpenID Connect sign-in** (#28, thanks @rinseaid). Sign in through
+  your own identity provider (Keycloak, Authentik, Pocket ID and others) with
+  the existing accounts and Reader / Scraper / Admin roles. Off by default
+  (`OIDC_ENABLED`); password login stays unless you turn it off. Existing
+  accounts are linked explicitly with `flask link-oidc-identity`, never by a
+  matching email. Needs HTTPS for both the provider and the app. Setup in
+  `docs/OIDC.md`.
+- **Optional sign-out from the identity provider** (#40, thanks @rinseaid).
+  Set `OIDC_POST_LOGOUT_REDIRECT_URI` and register it with your provider, and
+  signing out of MuckScraper also ends the provider session for MuckScraper.
+  Whether your provider's own login also ends depends on its logout flow
+  (Authentik: the provider's invalidation flow). Without it, sign-out stays
+  local as before.
+- **Analyse every story** (`ANALYZE_ALL_STORIES`, off by default, or the
+  switch on Settings > LLM providers). Normally only the stories picked for an
+  edition get article summaries, article analyses and a deep report. With
+  this on, every run (fetch-only runs too) ends by doing every story that
+  gained articles in the last 24 hours, and rewrites a story's summary and
+  deep report whenever it gains an article. Expect each run to take about
+  30-40 minutes longer on a 12B local model, and about 2,000 more LLM calls a
+  day, which matters on paid or rate-limited providers.
+  `ANALYZE_ALL_MAX_MINUTES` (default 90) stops it before it can run into the
+  next scheduled run; whatever it didn't reach is done next time.
+- **Analysis cards on story pages** (#36, thanks @bballdavis). The multi-source
+  report is laid out as cards: left, center and right coverage each get their
+  own section, with the rest of the report below.
+- **One Settings section** (#37, thanks @bballdavis). Users, sources, prompts,
+  the run schedule and a read-only LLM provider overview, with a searchable
+  section list. Every page keeps its route and permission level. Built on a
+  shared page frame and header (#33, thanks @bballdavis).
+- **Topic labels for RSS feeds, per feed** (#41, thanks @parkfour). A feed can
+  now file its articles under its own label as the story's topic. Off for
+  every feed until you tick "File under topic" on /admin/rss-feeds.
+
+### Changed
+- **Search now uses PostgreSQL** instead of Meilisearch (#32, thanks
+  @bballdavis). Results are always current (no index to rebuild), accents
+  fold ("Mbappe" finds "Mbappé"), close misspellings still match, and stories
+  whose headline or article titles contain the words come first. See
+  Upgrading for the migration.
+- **Big stories: every article counts in the analysis.** Above 15 articles,
+  the deep report and story summary read the newest 10 in full and every
+  other article as a one-line brief from its stored summary, so older
+  coverage is no longer left out.
+- **Article summaries and analyses read up to 24,000 characters of the
+  article** (was the first 3,000 and 3,500). Long pieces are summarised from
+  the whole text instead of their opening. Needs a model context of at least
+  ~8k tokens: raise `OLLAMA_CONTEXT_LENGTH` on the Ollama server, or set
+  `ARTICLE_CONTENT_LIMIT=3000` in `.env` to keep the old length.
+- **Story summaries and deep analyses read more of each article.** The story
+  summary takes up to 20,000 characters across its articles (was 9,000); the
+  deep analysis up to 24,000 (was 13,500), plus each long article's own
+  analysis. Article summaries and analyses are now written before the
+  story's. The biggest prompts are under 10k tokens; with Ollama's old 4k
+  default context, raise `OLLAMA_CONTEXT_LENGTH` (16k is enough).
+
+### Fixed
+- **Gemini rate limits** (#42, thanks @parkfour). A per-minute 429 now waits
+  the delay Gemini asks for and retries up to twice; an exhausted daily quota
+  fails fast instead of retrying every call. Optional pacing between requests
+  with `GEMINI_MIN_INTERVAL_SECONDS` (default 0, off).
+- **The OpenAI-compatible provider can be configured again.** Compose now
+  passes `LLM_FAST_PROVIDER` and the `OPENROUTER_*` settings to the app and
+  scheduler; before, setting them in `.env` had no effect.
+- **Article text from more sites** (#43, thanks @parkfour). The fallback that
+  reads a page's JSON-LD now finds the article inside `@graph` lists and
+  `mainEntity`, and keeps its paragraphs.
+- **Opinion kept out of the news**: the Washington Examiner's `/op-eds/`
+  section and Breitbart's "Nolte:" columns are now treated as opinion.
+- **Linked OIDC accounts show their local username** on the profile page
+  (#39, thanks @rinseaid).
+- **Summary buttons recover when a request fails** instead of staying stuck on
+  "Working..." (#26, thanks @rinseaid).
+- **The menu button no longer covers the header**, and the mobile drawer works
+  from the keyboard (Tab stays inside, Escape closes) (#27, thanks @rinseaid).
+- **Settings forms on Topics, RSS Feeds and Pipeline Schedule** use valid
+  markup, so browsers no longer rearrange them (#25, thanks @rinseaid).
 
 ## [1.0.2] - 2026-10-26
 

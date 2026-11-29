@@ -1,9 +1,15 @@
 import logging
 from collections import OrderedDict
 from datetime import datetime, timedelta
-from flask import Blueprint, render_template, request, redirect, url_for, jsonify
+from flask import Blueprint, render_template, request, redirect, url_for, jsonify, Response
 from flask_login import current_user
 from aggregator import appearance_prefs, breaking, feed_prefs, headline_views, reading_prefs, reads, story_analysis
+from aggregator.feed_export import (
+    render_feed_or_template,
+    feed_or_public_or_login,
+    is_feed_export_enabled,
+    request_wants_feed,
+)
 from aggregator.models import FeedEntry
 from aggregator.permissions import ROLE_SCRAPER, public_or_login, public_or_login_fragment, public_read_enabled, role_required
 from aggregator.models import Article, Story, Topic, RawArticlePayload, Edition, EditionStory
@@ -41,8 +47,11 @@ def index():
     return redirect(url_for("auth.login", next=url_for("public.headlines_feed")))
 
 
+@public.route("/headlines.rss")
+@public.route("/headlines/feed.xml")
+@public.route("/headlines.json")
 @public.route("/headlines")
-@public_or_login
+@feed_or_public_or_login
 def headlines_feed():
     """
     Headlines: Trending, Latest or Controversial (?view=, headline_views.py),
@@ -62,6 +71,8 @@ def headlines_feed():
     page = max(1, request.args.get("page", 1, type=int) or 1)
     read_story_ids = reads.read_ids(current_user.id, "story") if current_user.is_authenticated else set()
 
+    wants_feed = is_feed_export_enabled() and request_wants_feed()
+
     now = datetime.utcnow()
     built = headline_views.build(now=now, user_id=current_user.id if current_user.is_authenticated else None)
     entries = [e for e in built[view] if e.story_id not in read_story_ids]
@@ -69,7 +80,8 @@ def headlines_feed():
     total_stories = len(entries)
     total_pages = max(1, (total_stories + per_page - 1) // per_page)
     page = min(page, total_pages)
-    stories = headline_views.load_stories(entries[(page - 1) * per_page:page * per_page])
+    # A feed reader gets every story in the view, not one page of it.
+    stories = headline_views.load_stories(entries if wants_feed else entries[(page - 1) * per_page:page * per_page])
     for story in stories:
         apply_aggregator_filter(story)
         story_bias_totals(story)
@@ -85,7 +97,7 @@ def headlines_feed():
             groups[-1][1].append(story)
 
     newest_edition = Edition.query.filter_by(published=True).order_by(Edition.created_at.desc()).first()
-    return render_template(
+    return render_feed_or_template(
         "headlines_feed.html",
         **_breaking_context(),
         view=view,
@@ -95,6 +107,8 @@ def headlines_feed():
         stories=stories,
         latest_groups=groups,
         hidden_read=hidden_read,
+        feed_title=f"MuckScraper — {headline_views.LABELS[view][0]} Headlines",
+        feed_description="Curated top stories and balanced coverage from MuckScraper",
         edition_label=None,
         edition=newest_edition,
         is_past_edition=False,
@@ -121,18 +135,23 @@ def _edition_headlines():
     total_pages = max(1, (total_stories + per_page - 1) // per_page)
     page = min(page, total_pages)
     start = (page - 1) * per_page
-    stories = annotate_edition_story_flags(all_edition_stories[start:start + per_page])
+    wants_feed = is_feed_export_enabled() and request_wants_feed()
+    # A feed reader gets the whole edition, not one page of it.
+    stories = annotate_edition_story_flags(all_edition_stories if wants_feed else all_edition_stories[start:start + per_page])
     for story in stories:
         apply_aggregator_filter(story)
 
-    return render_template(
+    edition_label = f"{edition.edition_type.title()} Edition — {edition.date.strftime('%B %d, %Y')}"
+    return render_feed_or_template(
         "headlines_feed.html",
+        feed_title=f"MuckScraper — {edition_label}",
+        feed_description="Curated top stories and balanced coverage from MuckScraper",
         view=None,
         views=[],
         stories=stories,
         latest_groups=[],
         hidden_read=hidden_read,
-        edition_label=f"{edition.edition_type.title()} Edition — {edition.date.strftime('%B %d, %Y')}",
+        edition_label=edition_label,
         edition=edition,
         # Any edition opened by id reads as one: the switcher is for live views.
         is_past_edition=True,
@@ -290,6 +309,20 @@ def view_article(article_id):
         auto_read_seconds=reading_prefs.load(current_user)["auto_read_seconds"],
         topics=Topic.query.filter_by(is_active=True).order_by(Topic.sort_order).all(),
     )
+
+
+# Back links carry the page a reader came from (`?back=`), so every list and
+# story has many addresses. Crawlers that obey robots.txt skip those copies.
+ROBOTS_TXT = """User-agent: *
+Disallow: /*?back=
+Disallow: /*&back=
+Disallow: /auth/
+"""
+
+
+@public.route("/robots.txt")
+def robots_txt():
+    return Response(ROBOTS_TXT, mimetype="text/plain")
 
 
 @public.route("/ollama-status")

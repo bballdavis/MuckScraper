@@ -19,11 +19,15 @@ _overrides = {}
 _version = 0
 
 
+# _version changes only when the values do: llm_client rebinds every provider
+# setting when it sees a new version, so a bump with nothing changed (every
+# create_app() installs a source) would undo settings applied since.
 def set_source(source):
     global _source, _overrides, _version
     _source = source
-    _overrides = {}
-    _version += 1
+    if _overrides:
+        _overrides = {}
+        _version += 1
 
 
 def refresh():
@@ -35,7 +39,7 @@ def refresh():
     except Exception as e:  # a settings read must never break a pipeline call
         logger.warning(f"[saved_settings] Could not read saved settings: {e}")
         return
-    if overrides is not None:
+    if overrides is not None and dict(overrides) != _overrides:
         _overrides = dict(overrides)
         _version += 1
 
@@ -47,9 +51,10 @@ def snapshot():
 
 
 def get(name, default=""):
-    """The saved value of `name`, else the environment variable, else `default`."""
+    """The saved value of `name`, else the environment variable, else `default`.
+    A saved entry that is blank (a saved key that can't be decrypted) stays
+    blank rather than falling back to the environment."""
     refresh()
-    value = _overrides.get(name)
-    if value is None or not str(value).strip():
-        value = os.environ.get(name, default)
-    return str(value).strip()
+    if name in _overrides:
+        return str(_overrides[name] or "").strip()
+    return str(os.environ.get(name, default)).strip()

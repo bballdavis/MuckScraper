@@ -78,12 +78,21 @@ def _kind_for(label):
     return "other"
 
 
+_BULLET = re.compile(r"^[-•]\s+")
+
+
 def _split(text):
     """[(label or None, [paragraph, ...]), ...] from the raw report."""
     sections = []
     for line in (text or "").split("\n"):
         line = line.strip()
         if not line:
+            continue
+        # Bullets under a label belong to that label. Splitting them on their
+        # colon turned each one into a section of its own.
+        bullet = _BULLET.match(line)
+        if bullet and sections:
+            sections[-1][1].append("• " + line[bullet.end():])
             continue
         head, sep, rest = line.partition(":")
         if sep and 0 < len(head.strip()) < MAX_LABEL and rest.strip():

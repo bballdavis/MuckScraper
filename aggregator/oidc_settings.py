@@ -33,6 +33,9 @@ DEFAULTS = {
     "issuer_url": "",
     "client_id": "",
     "redirect_uri": "",
+    # Optional: where the provider sends the reader after signing out there too
+    # (RP-initiated logout). Empty keeps Sign out local to this site.
+    "post_logout_redirect_uri": "",
     "provider_name": "OpenID Connect",
     "scopes": "openid profile email groups",
     "groups_claim": "groups",
@@ -87,7 +90,7 @@ def clean(raw):
             out[name] = raw[name]
     if isinstance(raw.get("match_claim"), str) and _CLAIM_RE.match(raw["match_claim"].strip()):
         out["match_claim"] = raw["match_claim"].strip()
-    for name in ("issuer_url", "client_id", "redirect_uri", "provider_name", "scopes", "groups_claim"):
+    for name in ("issuer_url", "client_id", "redirect_uri", "post_logout_redirect_uri", "provider_name", "scopes", "groups_claim"):
         if isinstance(raw.get(name), str) and raw[name].strip():
             out[name] = raw[name].strip()[:500]
     out["allowed_groups"] = _group_list(raw.get("allowed_groups"))
@@ -126,7 +129,8 @@ def errors(values, has_secret):
     """What stops `values` from being saved, as messages. Turned off, only
     malformed values count; turned on, everything sign-in needs is required."""
     problems = []
-    for name, label in (("issuer_url", "Issuer URL"), ("redirect_uri", "Callback URL")):
+    for name, label in (("issuer_url", "Issuer URL"), ("redirect_uri", "Callback URL"),
+                        ("post_logout_redirect_uri", "Sign-out return URL")):
         if values.get(name):
             problem = https_url_error(values[name], label)
             if problem:
@@ -221,6 +225,7 @@ def _build():
         "CLIENT_ID": values["client_id"],
         "CLIENT_SECRET": secret,
         "REDIRECT_URI": values["redirect_uri"],
+        "POST_LOGOUT_REDIRECT_URI": values["post_logout_redirect_uri"] or None,
         "SCOPES": values["scopes"],
         "PROVIDER_NAME": values["provider_name"],
         "GROUPS_CLAIM": values["groups_claim"],

@@ -65,6 +65,10 @@
         <input type="url" id="redirect_uri" name="redirect_uri" value="{{ values.redirect_uri or callback_url }}" class="wide-input" spellcheck="false">
     </div>
     <div class="row">
+        <span><label class="row-label" for="post_logout_redirect_uri">Sign-out return URL</label><span class="row-sub">Optional. Fill it in (usually {{ logout_callback_url }}, registered at the provider) to sign out of the provider too when someone signs out here; leave it blank and Sign out only ends the session on this site. The provider must publish an end-session endpoint.</span></span>
+        <input type="url" id="post_logout_redirect_uri" name="post_logout_redirect_uri" value="{{ values.post_logout_redirect_uri }}" class="wide-input" spellcheck="false" placeholder="{{ logout_callback_url }}">
+    </div>
+    <div class="row">
         <span><label class="row-label" for="provider_name">Button label</label><span class="row-sub">Shown as &ldquo;Sign in with &hellip;&rdquo;</span></span>
         <input type="text" id="provider_name" name="provider_name" value="{{ values.provider_name }}" maxlength="100" class="wide-input">
     </div>

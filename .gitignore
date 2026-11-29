@@ -15,7 +15,6 @@ printouts
 .gitignore
 .claude
 .agents
-tests
 
 # Personal Headline feature files
 aggregator/public_app.py
@@ -31,6 +30,22 @@ aggregator/blueprints/personal.py
 news_fetcher/headline_ranker.py
 news_fetcher/editorial_ranker.py
 private_site/
+# their tests
+tests/test_bluesky_post.py
+tests/test_bluesky_standout.py
+tests/test_editorial_rerank.py
+tests/test_export_static_images.py
+tests/test_facebook_post.py
+tests/test_horoscope.py
+tests/test_latest_page.py
+tests/test_opinion_box_patch.py
+tests/test_opinion_page_paths.py
+tests/test_ranker_routing.py
+tests/test_sample_site.py
+tests/test_share_cards.py
+tests/test_short_links.py
+tests/test_standout_gaps.py
+tests/test_x_search_links.py
 site_output/
 docker-compose.private.yml
 
@@ -39,7 +54,6 @@ docker-compose.private.yml
 fableaudit.md
 TODO.md
 TROUBLESHOOTINGHL.md
-tests
 scripts
 
 # Internal working docs — not for the public repo
