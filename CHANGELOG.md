@@ -10,8 +10,8 @@ All notable changes to MuckScraper are documented here.
 - **App-neutral pairing.** The pairing QR code on Settings › API now holds an
   ordinary link, `https://<site>/pair?code=…&server=…`, instead of one on a
   single app's scheme. A phone with an app registered for the site's links
-  opens it straight from the camera; otherwise `/pair` shows the code, with an
-  Open in the app button when `APP_SCHEME` is set. `ASSOCIATED_APPS` replaces
+  opens it straight from the camera; otherwise `/pair` shows the code to enter
+  by hand. There is no per-app URL scheme setting. `ASSOCIATED_APPS` replaces
   `IOS_APP_IDS` (still read), `ASSOCIATED_ANDROID_APPS` serves
   `/.well-known/assetlinks.json`, and the iOS file now covers `/pair` too
   (`aggregator/app_links.py`, docs/API.md). The pairing-codes endpoint's
