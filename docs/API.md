@@ -44,15 +44,15 @@ site's address when it is left out).
 
 ### Opening apps from the link
 
-By default the link opens in the phone's browser, on a small page at
-`/pair` that shows the code to type. To have an installed app take it
-instead, tell the web app which apps are yours in the environment (`.env`):
+Apps open from the link itself (universal links on iOS, app links on
+Android), so there is no per-app setting beyond saying which apps are yours.
+Without that, the link opens in the phone's browser, on a small page at
+`/pair` that shows the code to type. Set these in the environment (`.env`):
 
 | Variable | Value | Serves |
 | --- | --- | --- |
 | `ASSOCIATED_APPS` | iOS apps as `<TEAM ID>.<bundle id>`, comma-separated (the older `IOS_APP_IDS` still works) | `/.well-known/apple-app-site-association`, for `/story/*` and `/pair` |
 | `ASSOCIATED_ANDROID_APPS` | Android apps as `<package>:<SHA-256 certificate fingerprint>`, comma-separated | `/.well-known/assetlinks.json` |
-| `APP_SCHEME` | the URL scheme your app registers, such as `myapp` | an **Open in the app** button on `/pair`, for phones that don't hand the link to the app by themselves (it opens `myapp://pair?code=…&server=…&site=…`) |
 
 Each file is served only when its variable is set. The app also has to
 declare the site (iOS: the Associated Domains entitlement, `applinks:<site host>`;
