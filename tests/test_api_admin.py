@@ -191,9 +191,9 @@ class AdminApiTests(unittest.TestCase):
         r = self._call("POST", "/admin/api/pairing-codes", token, {"user_id": self.ids["reader"], "admin": True},
                        status=422)
         self.assertEqual(r["error"]["field"], "admin")
-        code = self._call("POST", "/admin/api/pairing-codes", token, {"user_id": self.ids["admin"], "admin": True},
-                          status=201)
-        self.assertTrue(code["link"].startswith("muckscroller://pair?code="))
+        code = self._call("POST", "/admin/api/pairing-codes", token,
+                          {"user_id": self.ids["admin"], "admin": True, "site": "https://news.example.com"}, status=201)
+        self.assertEqual(code["link"], f"https://news.example.com/pair?code={code['code']}")
         r = self.client.post("/api/v1/devices/pair", json={"code": code["code"], "device_name": "Second"})
         self.assertEqual(r.status_code, 201, r.get_json())
         self.assertIn("admin", r.get_json()["device"]["scopes"])

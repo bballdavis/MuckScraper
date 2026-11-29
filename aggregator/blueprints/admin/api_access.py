@@ -1,7 +1,7 @@
 """Settings › API: the switch, content policy and limits for the API
 (aggregator/api/, its own container), paired devices and API keys, and
-one-time pairing codes with a QR code for the MuckScroller app. Lives in the
-web app, never in the API process."""
+one-time pairing codes with a QR code for apps. Lives in the web app, never in
+the API process."""
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
@@ -37,16 +37,21 @@ def _qr_svg(payload):
 
 
 def pairing_link(code, server, site):
-    """What the pairing QR code holds: muckscroller://pair with the code, the
-    API's address (`server`, Settings › API's public address) and this site's
-    address (`site`, for the links the app shares). The app fills in all
-    three and pairs; empty addresses are left out."""
+    """What the pairing QR code holds: an ordinary web link,
+    <site>/pair?code=…&server=…, with the code and the API's address
+    (`server`, Settings › API's public address). The site is the link's own
+    address, so an app that is registered for this site's links (the app-links
+    files in aggregator/app_links.py) opens straight from the camera, and any
+    other phone lands on the /pair page. An app reads the site from the link
+    and fills in all three; `server` is left out when unknown. Without a site
+    the link starts at `server`; with neither there is nothing to scan."""
+    origin = (site or server or "").rstrip("/")
+    if not origin:
+        return None
     params = {"code": code}
     if server:
         params["server"] = server
-    if site:
-        params["site"] = site
-    return "muckscroller://pair?" + urlencode(params)
+    return f"{origin}/pair?" + urlencode(params)
 
 
 def _site_url():

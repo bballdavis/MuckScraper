@@ -148,20 +148,24 @@ class ParamTests(unittest.TestCase):
 
 @unittest.skipUnless(TEST_DB, "set API_TEST_DATABASE_URL to run the API end-to-end tests")
 class PairingLinkTests(unittest.TestCase):
-    def test_link_carries_code_and_both_addresses_encoded(self):
+    def test_link_is_a_web_link_on_the_site_with_the_code_and_api_address(self):
         from urllib.parse import parse_qs, urlsplit
         from aggregator.blueprints.admin.api_access import pairing_link
         link = pairing_link("ABCDE23456", "https://api.example.com/x?a=1&b=2", "https://news.example.com")
         parts = urlsplit(link)
-        self.assertEqual((parts.scheme, parts.netloc), ("muckscroller", "pair"))
-        self.assertEqual(parse_qs(parts.query), {
-            "code": ["ABCDE23456"], "server": ["https://api.example.com/x?a=1&b=2"],
-            "site": ["https://news.example.com"],
-        })
+        self.assertEqual((parts.scheme, parts.netloc, parts.path), ("https", "news.example.com", "/pair"))
+        self.assertEqual(parse_qs(parts.query), {"code": ["ABCDE23456"], "server": ["https://api.example.com/x?a=1&b=2"]})
 
-    def test_empty_addresses_are_left_out(self):
+    def test_without_an_api_address_the_link_carries_only_the_code(self):
         from aggregator.blueprints.admin.api_access import pairing_link
-        self.assertEqual(pairing_link("ABCDE23456", "", ""), "muckscroller://pair?code=ABCDE23456")
+        self.assertEqual(pairing_link("ABCDE23456", "", "https://news.example.com/"),
+                         "https://news.example.com/pair?code=ABCDE23456")
+
+    def test_without_a_site_the_link_starts_at_the_api_and_without_either_there_is_none(self):
+        from aggregator.blueprints.admin.api_access import pairing_link
+        self.assertEqual(pairing_link("ABCDE23456", "https://api.example.com", ""),
+                         "https://api.example.com/pair?code=ABCDE23456&server=https%3A%2F%2Fapi.example.com")
+        self.assertIsNone(pairing_link("ABCDE23456", "", ""))
 
 
 class ApiEndToEndTests(unittest.TestCase):
