@@ -1,0 +1,253 @@
+From 24bc2b26ca72025f0d7c4fe91c4f2da0231d0f97 Mon Sep 17 00:00:00 2001
+From: Philip Davis <46248315+bballdavis@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 07:15:08 +0000
+Subject: [PATCH] Page navigation as one rounded bar
+
+Previous, the page numbers and Next sit in one bar, with the current page as
+a filled circle. Gaps show an ellipsis that opens a page-number box, and
+phones get Previous, "6 of 120" and Next. This replaces the separate First,
+Previous, page box, Next and Last buttons.
+---
+ CHANGELOG.md                         |  5 ++
+ aggregator/static/css/theme.css      | 51 +++++++++++++++------
+ aggregator/templates/pagination.html | 60 ++++++++++++++++++------
+ tests/test_pagination.py             | 68 ++++++++++++++++++++++++++++
+ 4 files changed, 156 insertions(+), 28 deletions(-)
+ create mode 100644 tests/test_pagination.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ada1926..958ce0d 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -24,6 +24,11 @@ All notable changes to MuckScraper are documented here.
+   turns them off.
+ 
+ ### Changed
++- Page navigation is one rounded bar: Previous, the page numbers with the
++  current page as a filled circle, and Next. Gaps show an ellipsis that opens
++  a box to type a page number; phones get Previous, "6 of 120" and Next.
++  It replaces the separate First, Previous, page box, Next and Last buttons
++  on All Stories, Grouped Stories, Headlines, Op/Ed and Search.
+ - Headlines can be written from titles with their publication dates
+   (`{dated_titles}` in the headline prompt), and a headline that copies the
+   prompt's own example wording is rejected. The default prompt is unchanged.
+diff --git a/aggregator/static/css/theme.css b/aggregator/static/css/theme.css
+index 424c6f7..018c965 100644
+--- a/aggregator/static/css/theme.css
++++ b/aggregator/static/css/theme.css
+@@ -120,22 +120,47 @@ body {
+ [data-theme="dark"] .theme-when-light { display: none; }
+ [data-theme="dark"] .theme-when-dark { display: inline-flex; }
+ 
+-/* Page navigation (templates/pagination.html) */
+-.pager { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; padding: 32px 0 64px; }
+-.page-btn {
+-    background: var(--surface); color: var(--text); border: 1px solid var(--input-border);
+-    padding: 9px 16px; border-radius: 12px; text-decoration: none; font-size: 14px; font-weight: 600;
+-    box-shadow: var(--shadow); transition: border-color 0.2s, color 0.2s, transform 0.2s;
++/* Page navigation (templates/pagination.html): one rounded bar holding
++   Previous, the page numbers and Next, like the app's other pill controls.
++   The current page is a filled accent circle. Below 600px the numbers give
++   way to "6 of 120". */
++.pager {
++    display: flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; box-sizing: border-box;
++    margin: 32px auto 64px; padding: 5px;
++    background: var(--surface); border: 1px solid var(--input-border); border-radius: 999px;
++    box-shadow: var(--shadow);
++}
++.pg-pages { display: flex; align-items: center; gap: 2px; list-style: none; margin: 0; padding: 0 4px; }
++.pg-step, .pg-num {
++    display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
++    height: 36px; border-radius: 999px; text-decoration: none; white-space: nowrap;
++    font: inherit; font-size: 14px; font-weight: 600; color: var(--text);
++    background: none; border: none; transition: background-color 0.15s, color 0.15s;
+ }
+-.page-btn:hover { border-color: var(--accent); color: var(--accent-text); transform: translateY(-1px); }
+-.page-jump label { font-size: 14px; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+-.page-jump input {
+-    width: 4.5em; padding: 7px 6px; margin: 0 4px; text-align: center; font: inherit; color: var(--text);
+-    background: var(--surface); border: 1px solid var(--text-faint); border-radius: 8px;
++.pg-step { gap: 4px; padding: 0 14px; }
++.pg-step:first-child { padding-left: 10px; }
++.pg-step:last-child { padding-right: 10px; }
++.pg-num { min-width: 36px; padding: 0 8px; font-variant-numeric: tabular-nums; color: var(--text-muted); cursor: pointer; }
++a.pg-step:hover, a.pg-num:hover, .pg-more:hover { background: var(--btn-muted-bg); color: var(--accent-text); }
++.pg-step[aria-disabled="true"] { color: var(--text-faint); opacity: 0.45; cursor: default; }
++.pg-num.is-current { background: var(--accent); color: #fff; cursor: default; }
++.pg-more { letter-spacing: 1px; }
++.pg-step:focus-visible, .pg-num:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
++.pg-jump[hidden], .pg-more[hidden] { display: none; }
++.pg-jump input {
++    width: 4.2em; height: 32px; box-sizing: border-box; padding: 0 6px; text-align: center;
++    font: inherit; font-size: 14px; font-weight: 600; color: var(--text);
++    background: var(--bg); border: 1px solid var(--input-border); border-radius: 999px;
+     -moz-appearance: textfield; appearance: textfield;
+ }
+-.page-jump input::-webkit-outer-spin-button, .page-jump input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+-.page-jump input:focus { outline: 2px solid var(--accent-text); outline-offset: 1px; border-color: transparent; }
++.pg-jump input::-webkit-outer-spin-button, .pg-jump input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
++.pg-jump input:focus { outline: 2px solid var(--accent-text); outline-offset: 1px; border-color: transparent; }
++.pg-compact { display: none; padding: 0 10px; font-size: 14px; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
++.pg-compact strong { color: var(--text); }
++@media (max-width: 600px) {
++    .pg-pages { display: none; }
++    .pg-compact { display: inline; }
++}
+ 
+ /* Account control, top right (templates/account_menu.html). Sits on both the
+    dark top bar and the light page header, so it carries its own colours. */
+diff --git a/aggregator/templates/pagination.html b/aggregator/templates/pagination.html
+index 36d3658..3ba6f7f 100644
+--- a/aggregator/templates/pagination.html
++++ b/aggregator/templates/pagination.html
+@@ -1,28 +1,58 @@
+-{#- Page navigation shared by All/Grouped Stories, Headlines and Search.
++{#- Page navigation shared by All/Grouped Stories, Headlines, Op-Ed, Recently
++    Read and Search.
+     Usage: {% from 'pagination.html' import pager %} ... {{ pager(page, total_pages) }}
+-    Links and the jump box keep every other query parameter of the current
+-    page (filters, sort, search), changing only `page`. Routes clamp an
+-    out-of-range page to the nearest real one. Styles live in theme.css. -#}
++    One rounded bar: Previous, the page numbers, Next. The numbers are the
++    first and last page and the ones either side of the current page; a gap
++    is "…", which opens a small box to type a page number (Enter to go).
++    Phones get Previous, "6 of 120" and Next. Links and the jump box keep
++    every other query parameter of the current page (filters, sort, search),
++    changing only `page`. Routes clamp an out-of-range page to the nearest
++    real one. Styles live in theme.css. -#}
+ {% macro pager(page, total_pages) -%}
+ {%- if total_pages > 1 -%}
+ {%- set args = request.args.to_dict() -%}
+ {%- set _ = args.pop('page', None) -%}
++{%- set near = range([page - 1, 2]|max, [page + 1, total_pages - 1]|min + 1)|list -%}
++{%- set ns = namespace(pages=[1]) -%}
++{%- if near and near[0] > 3 %}{% set ns.pages = ns.pages + [None] %}{% elif near and near[0] == 3 %}{% set ns.pages = ns.pages + [2] %}{% endif -%}
++{%- set ns.pages = ns.pages + near -%}
++{%- if near and near[-1] < total_pages - 2 %}{% set ns.pages = ns.pages + [None] %}{% elif near and near[-1] == total_pages - 2 %}{% set ns.pages = ns.pages + [total_pages - 1] %}{% endif -%}
++{%- set ns.pages = ns.pages + [total_pages] -%}
++{%- set chevron_left = '<svg class="icon" width="1.1em" height="1.1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>' -%}
++{%- set chevron_right = '<svg class="icon" width="1.1em" height="1.1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>' -%}
+ <nav class="pager" aria-label="Pages">
+     {%- if page > 1 %}
+-    <a class="page-btn" href="{{ url_for(request.endpoint, page=1, **args) }}" aria-label="First page">« First</a>
+-    <a class="page-btn" href="{{ url_for(request.endpoint, page=page - 1, **args) }}" rel="prev">← Previous</a>
++    <a class="pg-step" href="{{ url_for(request.endpoint, page=page - 1, **args) }}" rel="prev" aria-label="Previous page">{{ chevron_left|safe }}<span class="pg-step-label">Previous</span></a>
++    {%- else %}
++    <span class="pg-step" aria-disabled="true">{{ chevron_left|safe }}<span class="pg-step-label">Previous</span></span>
+     {%- endif %}
+-    <form class="page-jump" method="get" action="{{ url_for(request.endpoint) }}">
+-        {%- for key, value in args.items() %}
+-        <input type="hidden" name="{{ key }}" value="{{ value }}">
++    <ol class="pg-pages">
++        {%- for p in ns.pages %}
++        {%- if p is none %}
++        <li class="pg-gap">
++            <button type="button" class="pg-num pg-more" aria-label="Go to page…" title="Go to page…"
++                    onclick="var f=this.nextElementSibling;this.hidden=true;f.hidden=false;f.querySelector('input[type=number]').focus()">…</button>
++            <form class="pg-jump" method="get" action="{{ url_for(request.endpoint) }}" hidden>
++                {%- for key, value in args.items() %}
++                <input type="hidden" name="{{ key }}" value="{{ value }}">
++                {%- endfor %}
++                <input type="number" name="page" min="1" max="{{ total_pages }}" inputmode="numeric" placeholder="#"
++                       aria-label="Page number, 1 to {{ total_pages }}, press Enter to go"
++                       onblur="if(!this.value){this.form.hidden=true;this.form.previousElementSibling.hidden=false}">
++            </form>
++        </li>
++        {%- elif p == page %}
++        <li><span class="pg-num is-current" aria-current="page">{{ '{:,}'.format(p) }}</span></li>
++        {%- else %}
++        <li><a class="pg-num" href="{{ url_for(request.endpoint, page=p, **args) }}" aria-label="Page {{ p }}">{{ '{:,}'.format(p) }}</a></li>
++        {%- endif %}
+         {%- endfor %}
+-        <label>Page <input type="number" name="page" value="{{ page }}" min="1" max="{{ total_pages }}"
+-               inputmode="numeric" aria-label="Page number, press Enter to go"
+-               onfocus="this.select()"> of {{ '{:,}'.format(total_pages) }}</label>
+-    </form>
++    </ol>
++    <span class="pg-compact" aria-hidden="true"><strong>{{ '{:,}'.format(page) }}</strong> of {{ '{:,}'.format(total_pages) }}</span>
+     {%- if page < total_pages %}
+-    <a class="page-btn" href="{{ url_for(request.endpoint, page=page + 1, **args) }}" rel="next">Next →</a>
+-    <a class="page-btn" href="{{ url_for(request.endpoint, page=total_pages, **args) }}" aria-label="Last page">Last »</a>
++    <a class="pg-step" href="{{ url_for(request.endpoint, page=page + 1, **args) }}" rel="next" aria-label="Next page"><span class="pg-step-label">Next</span>{{ chevron_right|safe }}</a>
++    {%- else %}
++    <span class="pg-step" aria-disabled="true"><span class="pg-step-label">Next</span>{{ chevron_right|safe }}</span>
+     {%- endif %}
+ </nav>
+ {%- endif -%}
+diff --git a/tests/test_pagination.py b/tests/test_pagination.py
+new file mode 100644
+index 0000000..74440a9
+--- /dev/null
++++ b/tests/test_pagination.py
+@@ -0,0 +1,68 @@
++"""The page navigation bar (aggregator/templates/pagination.html)."""
++import re
++import unittest
++from pathlib import Path
++
++from flask import Flask, render_template_string
++
++TEMPLATES = Path(__file__).resolve().parent.parent / "aggregator" / "templates"
++
++
++def _render(page, total, query=""):
++    app = Flask(__name__, template_folder=str(TEMPLATES))
++    app.add_url_rule("/headlines", "public.headlines_feed", lambda: "")
++    with app.test_request_context("/headlines" + query):
++        return render_template_string(
++            "{% from 'pagination.html' import pager %}{{ pager(page, total) }}",
++            page=page, total=total)
++
++
++def _labels(html):
++    """The bar's page numbers and gaps, in order."""
++    items = re.findall(r'<li(?: class="pg-gap")?>(.*?)</li>', html, re.S)
++    out = []
++    for item in items:
++        if 'class="pg-gap"' in item or "pg-jump" in item:
++            out.append("…")
++        else:
++            out.append(re.sub(r"<[^>]+>", "", item).strip())
++    return out
++
++
++class PagerTests(unittest.TestCase):
++    def test_nothing_for_a_single_page(self):
++        self.assertEqual(_render(1, 1).strip(), "")
++
++    def test_short_run_lists_every_page(self):
++        self.assertEqual(_labels(_render(2, 5)), ["1", "2", "3", "4", "5"])
++
++    def test_gaps_open_a_jump_box_and_keep_first_and_last(self):
++        html = _render(60, 120)
++        self.assertEqual(_labels(html), ["1", "…", "59", "60", "61", "…", "120"])
++        self.assertIn('class="pg-num is-current"', html)
++        self.assertEqual(html.count("<form"), 2)
++
++    def test_a_one_page_gap_shows_the_page_instead_of_an_ellipsis(self):
++        self.assertEqual(_labels(_render(4, 10)), ["1", "2", "3", "4", "5", "…", "10"])
++
++    def test_first_and_last_page_disable_their_step(self):
++        first, last = _render(1, 9), _render(9, 9)
++        self.assertIn('class="pg-step" aria-disabled="true"', first.split("pg-pages")[0])
++        self.assertNotIn('rel="prev"', first)
++        self.assertIn('rel="next"', first)
++        self.assertNotIn('rel="next"', last)
++        self.assertIn('rel="prev"', last)
++
++    def test_links_and_the_jump_box_keep_the_other_filters(self):
++        html = _render(60, 120, "?topic=US+Politics&range=7d&page=60")
++        self.assertIn("topic=US+Politics", html)
++        self.assertIn("range=7d", html)
++        self.assertIn('name="topic" value="US Politics"', html)
++        self.assertEqual(len(re.findall(r'href="[^"]*page=61', html)), 2)  # number + Next
++
++    def test_phone_summary_text(self):
++        self.assertIn("<strong>1,234</strong> of 5,678", _render(1234, 5678))
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+

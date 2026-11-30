@@ -1,0 +1,336 @@
+From c6eb84840bb44e3a5a3f3fa04024c9e91e4cf028 Mon Sep 17 00:00:00 2001
+From: Philip Davis <46248315+bballdavis@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:51:16 +0000
+Subject: [PATCH] Rate bias: read more of the article and stop answering Center
+
+The prompt gave the fast model the title and the first 600 characters of the
+article (the lede, the most neutral part of any news story) and asked for a
+bare number, so it answered 3 for nearly every article.
+
+- Read up to 4,000 characters of the article, whitespace collapsed.
+- New outlet_bias.by_article prompt: names what to judge (framing, word
+  choice, sourcing, selection), says Center must be earned, and asks for
+  LEAN plus a one-line WHY. A migration replaces the stored prompt only where
+  it was never edited.
+- The parser takes LEAN: 3 and a bare 3, and what models wrap around a
+  number (**3**, Rating: 3., 3/5) instead of failing on anything but a bare
+  digit.
+---
+ CHANGELOG.md                                  |  8 +++
+ aggregator/seed_defaults.py                   | 23 +++---
+ .../e3b9d4a7c1f8_article_lean_prompt.py       | 67 +++++++++++++++++
+ news_fetcher/outlet_bias_llm.py               | 51 ++++++++-----
+ tests/test_article_bias_rating.py             | 71 +++++++++++++++++++
+ 5 files changed, 192 insertions(+), 28 deletions(-)
+ create mode 100644 migrations/versions/e3b9d4a7c1f8_article_lean_prompt.py
+ create mode 100644 tests/test_article_bias_rating.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ada1926..349ee43 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -38,6 +38,14 @@ All notable changes to MuckScraper are documented here.
+   are alike. One scandal had taken five of an edition's 20 places.
+ 
+ ### Fixed
++- Rate bias no longer answers Center for nearly every article. It gave the
++  model the title and the first 600 characters (the lede, the most neutral
++  part of a news story) and asked for a bare number. It now reads up to 4,000
++  characters, the prompt names what to judge (framing, word choice, sourcing,
++  selection) and says Center has to be earned, and the reply is read as
++  `LEAN: 3` followed by a one-line reason, or as a bare number. A migration
++  replaces the stored `outlet_bias.by_article` prompt only where it was never
++  edited; run `./install.sh` to apply it.
+ - An edition no longer drops a story as a "duplicate" of an unrelated one
+   because two of their article titles look alike (a newsletter title covering
+   two stories, or two events in one place); near-identical titles now also
+diff --git a/aggregator/seed_defaults.py b/aggregator/seed_defaults.py
+index 8841ecb..207cfa8 100644
+--- a/aggregator/seed_defaults.py
++++ b/aggregator/seed_defaults.py
+@@ -655,24 +655,27 @@ Rules:
+ Outlet: {outlet_name}
+ Rating:"""
+ 
+-PROMPT_OUTLET_BIAS_BY_ARTICLE = """You are a media bias analyst. Read the following news article and rate its political bias on this scale:
++PROMPT_OUTLET_BIAS_BY_ARTICLE = """You are a media bias analyst. Rate the political lean of the news article below on this scale:
+ 1 = Left
+ 2 = Lean Left
+ 3 = Center
+ 4 = Lean Right
+ 5 = Right
+ 
+-Consider the language used, framing, and perspective presented in the article itself.
++Judge the article itself, not the outlet that published it. Look at:
++- Framing: whose problem, cause or solution the story is built around
++- Word choice: loaded or charged terms for people, groups or policies
++- Sourcing: whose voices are quoted, how prominently, and who gets the last word
++- Selection: which facts or context are included, played up or left out
+ 
+-Rules:
+-- Respond with a single integer between 1 and 5 only
+-- No explanation, no punctuation, just the number
+-- If you genuinely cannot determine the bias from the content, respond with the single word: unknown
++Center means the piece gives the competing sides comparable, neutral treatment. It is not the safe answer for an article that is merely written in a calm news style: if the framing, sourcing or emphasis favours one side, use 2 or 4, and 1 or 5 when it argues one side outright. Use 3 only when you can point to that balance.
+ 
+-Article:
+-{article_text}
++Answer in exactly two lines, with no other text:
++LEAN: <a single number from 1 to 5, or the word unknown if the text is too short or not political>
++WHY: <one sentence naming the specific framing, wording or sourcing behind the rating>
+ 
+-Rating:"""
++Article:
++{article_text}"""
+ 
+ PROMPT_HEADLINE_GENERATOR = """You are a wire service editor writing a single headline.
+ 
+@@ -828,7 +831,7 @@ SEED_PROMPTS = [
+     ('article_deep_analysis.default', 'Per-article deep analysis for general news (anything not politics, science, business or sports).', PROMPT_ARTICLE_DEEP_ANALYSIS_DEFAULT),
+     ('topic_classifier', 'Topic classification prompt', PROMPT_TOPIC_CLASSIFIER),
+     ('outlet_bias.by_name', 'Outlet bias rating by outlet name', PROMPT_OUTLET_BIAS_BY_NAME),
+-    ('outlet_bias.by_article', 'Outlet bias rating by article content', PROMPT_OUTLET_BIAS_BY_ARTICLE),
++    ('outlet_bias.by_article', "Rate one article's political lean (1-5) with a one-line reason. Fast model.", PROMPT_OUTLET_BIAS_BY_ARTICLE),
+     ('headline_generator', 'Wire-style headline generation for multi-article stories', PROMPT_HEADLINE_GENERATOR),
+     ('opinion_link_check', 'Is this Op/Ed column about this news story? YES/NO, fast model. Used to link Op/Ed pieces to stories.', PROMPT_OPINION_LINK_CHECK),
+     ('opinion_roundup', "The story page's opinion roundup: marks each linked column ON/OFF topic with a one-phrase position, then one paragraph.", PROMPT_OPINION_ROUNDUP),
+diff --git a/migrations/versions/e3b9d4a7c1f8_article_lean_prompt.py b/migrations/versions/e3b9d4a7c1f8_article_lean_prompt.py
+new file mode 100644
+index 0000000..959ed36
+--- /dev/null
++++ b/migrations/versions/e3b9d4a7c1f8_article_lean_prompt.py
+@@ -0,0 +1,67 @@
++"""Rewrite the article lean prompt so Rate bias stops calling everything Center.
++
++The old prompt asked for a bare number from the first 600 characters of an
++article (its lede) and the fast model answered 3 for nearly every news story.
++The new one says Center has to be earned, names what to look at, and asks for
++a one-line reason after the score (news_fetcher/outlet_bias_llm.py reads the
++score and ignores the reason line).
++
++Revision ID: e3b9d4a7c1f8
++Revises: d3b8f6a1e2c9
++"""
++from alembic import op
++import sqlalchemy as sa
++
++
++revision = 'e3b9d4a7c1f8'
++down_revision = 'd3b8f6a1e2c9'
++branch_labels = None
++depends_on = None
++
++
++DESCRIPTION = "Rate one article's political lean (1-5) with a one-line reason. Fast model."
++
++OUTLET_BIAS_BY_ARTICLE = """You are a media bias analyst. Rate the political lean of the news article below on this scale:
++1 = Left
++2 = Lean Left
++3 = Center
++4 = Lean Right
++5 = Right
++
++Judge the article itself, not the outlet that published it. Look at:
++- Framing: whose problem, cause or solution the story is built around
++- Word choice: loaded or charged terms for people, groups or policies
++- Sourcing: whose voices are quoted, how prominently, and who gets the last word
++- Selection: which facts or context are included, played up or left out
++
++Center means the piece gives the competing sides comparable, neutral treatment. It is not the safe answer for an article that is merely written in a calm news style: if the framing, sourcing or emphasis favours one side, use 2 or 4, and 1 or 5 when it argues one side outright. Use 3 only when you can point to that balance.
++
++Answer in exactly two lines, with no other text:
++LEAN: <a single number from 1 to 5, or the word unknown if the text is too short or not political>
++WHY: <one sentence naming the specific framing, wording or sourcing behind the rating>
++
++Article:
++{article_text}"""
++
++
++def upgrade():
++    conn = op.get_bind()
++    # Only replace the live text where it was never customised; an edited
++    # prompt is the owner's and keeps its text (and can still reset to this).
++    conn.execute(
++        sa.text(
++            "UPDATE prompt_templates SET current_text = :t "
++            "WHERE key = 'outlet_bias.by_article' AND current_text = default_text"
++        ),
++        {"t": OUTLET_BIAS_BY_ARTICLE},
++    )
++    conn.execute(
++        sa.text("UPDATE prompt_templates SET default_text = :t, description = :d "
++                "WHERE key = 'outlet_bias.by_article'"),
++        {"t": OUTLET_BIAS_BY_ARTICLE, "d": DESCRIPTION},
++    )
++
++
++def downgrade():
++    # The old prompt still parses (a bare number), so there is nothing to undo.
++    pass
+diff --git a/news_fetcher/outlet_bias_llm.py b/news_fetcher/outlet_bias_llm.py
+index fd4cf2c..2cb5b02 100644
+--- a/news_fetcher/outlet_bias_llm.py
++++ b/news_fetcher/outlet_bias_llm.py
+@@ -2,6 +2,7 @@
+ # news_fetcher/outlet_bias_llm.py
+ 
+ import os
++import re
+ import logging
+ from langfuse import Langfuse
+ from langfuse.decorators import observe, langfuse_context
+@@ -41,21 +42,36 @@ def _ask_ollama(prompt):
+     return result
+ 
+ 
++# How much of the article the lean rating reads. The first 600 characters is
++# the lede, the most neutral part of almost any news story, and with only that
++# to go on the model rated nearly everything Center.
++ARTICLE_TEXT_CHARS = 4000
++
++_SCORE_LINE = re.compile(r"^\W*(?:lean|rating|score)?\W*([1-5])(?![\d.]*\d)", re.IGNORECASE)
++_WHY_LINE = re.compile(r"^\W*why\W*:", re.IGNORECASE)
++
++
+ def _parse_bias_score(raw, label):
+-    """Parse a 1-5 integer from Ollama's response."""
++    """Parse a 1-5 rating from the model's reply.
++
++    Takes a bare number ("3") or the article prompt's "LEAN: 3" line, and
++    shrugs off what models wrap around it ("**3**", "Rating: 3.", "3/5").
++    "unknown" or anything without a 1-5 at the start of a line is None.
++    """
+     if raw is None:
+         return None
+-    if raw.lower() == "unknown":
+-        logger.info(f"  Ollama could not determine bias for: {label}")
+-        return None
+-    try:
+-        score = int(raw)
+-        if 1 <= score <= 5:
+-            return score
+-        return None
+-    except ValueError:
+-        logger.info(f"  Could not parse Ollama response for '{label}': {raw}")
+-        return None
++    for line in raw.strip().splitlines():
++        line = line.strip()
++        if not line or _WHY_LINE.match(line):
++            continue
++        if "unknown" in line.lower():
++            logger.info(f"  The model could not determine bias for: {label}")
++            return None
++        match = _SCORE_LINE.match(line)
++        if match:
++            return int(match.group(1))
++    logger.info(f"  Could not parse the model's bias reply for '{label}': {raw!r}")
++    return None
+ 
+ 
+ @observe()
+@@ -84,14 +100,13 @@ def get_outlet_bias_from_llm(outlet_name):
+ @observe()
+ def get_article_bias_from_llm(title, content=None):
+     """
+-    Ask Ollama to rate the political bias of a specific article
+-    based on its title and content snippet.
+-    Returns an integer 1-5 or None if it can't determine.
++    Ask the fast model to rate the political lean of one article from its
++    title and text. Returns an integer 1-5 or None if it can't determine.
+     """
+     article_text = f"Title: {title}"
+     if content:
+-        snippet = content[:600].strip()
+-        article_text += f"\n\nContent snippet: {snippet}"
++        snippet = " ".join(content.split())[:ARTICLE_TEXT_CHARS]
++        article_text += f"\n\nText: {snippet}"
+ 
+     prompt = render_prompt("outlet_bias.by_article", article_text=article_text)
+     if prompt is None:
+@@ -105,5 +120,5 @@ def get_article_bias_from_llm(title, content=None):
+     langfuse_context.update_current_observation(
+         output=raw
+     )
+-    logger.info(f"  Ollama rated article '{title[:60]}...': {raw}")
++    logger.info(f"  The model rated article '{title[:60]}...': {raw}")
+     return _parse_bias_score(raw, title)
+diff --git a/tests/test_article_bias_rating.py b/tests/test_article_bias_rating.py
+new file mode 100644
+index 0000000..f3910fb
+--- /dev/null
++++ b/tests/test_article_bias_rating.py
+@@ -0,0 +1,71 @@
++"""Rate bias: how the article is shown to the model and how its reply is read."""
++import importlib.util
++import unittest
++from pathlib import Path
++from unittest import mock
++
++from news_fetcher import outlet_bias_llm as bias
++
++MIGRATION = (Path(__file__).resolve().parent.parent / "migrations" / "versions"
++             / "e3b9d4a7c1f8_article_lean_prompt.py")
++
++
++class ParseBiasScoreTests(unittest.TestCase):
++    def test_bare_number_and_the_lean_line(self):
++        self.assertEqual(bias._parse_bias_score("3", "x"), 3)
++        self.assertEqual(bias._parse_bias_score("LEAN: 4\nWHY: Quotes only one side.", "x"), 4)
++
++    def test_wrapped_replies(self):
++        for raw in ("**2**", "Rating: 2.", "2/5", "  lean:  2  ", "LEAN: **2**\nWHY: x"):
++            self.assertEqual(bias._parse_bias_score(raw, "x"), 2, raw)
++
++    def test_unknown_and_junk_are_none(self):
++        for raw in (None, "", "unknown", "LEAN: unknown\nWHY: Too short.", "no idea",
++                    "6", "0", "3.5", "WHY: 4 sources quoted"):
++            self.assertIsNone(bias._parse_bias_score(raw, "x"), raw)
++
++    def test_why_line_is_not_read_as_the_score(self):
++        self.assertEqual(bias._parse_bias_score("WHY: 4 sources\nLEAN: 2", "x"), 2)
++
++
++class ArticleRatingPromptTests(unittest.TestCase):
++    def _rate(self, content, reply="LEAN: 2\nWHY: x"):
++        seen = {}
++
++        def render(key, **kwargs):
++            seen.update(kwargs)
++            return "prompt"
++
++        with mock.patch.object(bias, "render_prompt", side_effect=render), \
++                mock.patch.object(bias, "_ask_ollama", return_value=reply):
++            score = bias.get_article_bias_from_llm("A headline", content)
++        return score, seen["article_text"]
++
++    def test_model_reads_far_more_than_the_lede(self):
++        score, text = self._rate("word " * 2000)
++        self.assertEqual(score, 2)
++        self.assertGreater(len(text), 3500)
++        self.assertLessEqual(len(text), bias.ARTICLE_TEXT_CHARS + 100)
++
++    def test_whitespace_is_collapsed_and_title_always_sent(self):
++        _, text = self._rate("one\n\n\ntwo    three")
++        self.assertIn("Title: A headline", text)
++        self.assertIn("one two three", text)
++
++    def test_title_only_still_rates(self):
++        score, text = self._rate(None, reply="3")
++        self.assertEqual(score, 3)
++        self.assertEqual(text, "Title: A headline")
++
++
++class PromptMigrationTests(unittest.TestCase):
++    def test_migration_text_matches_the_seeded_default(self):
++        from aggregator.seed_defaults import PROMPT_OUTLET_BIAS_BY_ARTICLE
++        spec = importlib.util.spec_from_file_location("lean_prompt_migration", MIGRATION)
++        module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(module)
++        self.assertEqual(module.OUTLET_BIAS_BY_ARTICLE, PROMPT_OUTLET_BIAS_BY_ARTICLE)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+

@@ -1,0 +1,113 @@
+From a7f4cba814c596485c62983fc1ea3967572c1c19 Mon Sep 17 00:00:00 2001
+From: Philip Davis <46248315+bballdavis@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:49:02 +0000
+Subject: [PATCH] Index articles.fetched_at
+
+The quality report, copy detector, opinion linker, headline generator, edition
+content pass and the scrape blocklist page all select articles fetched since
+some time, which scanned the whole table on every call.
+---
+ CHANGELOG.md                                  |  4 +++
+ aggregator/models.py                          |  1 +
+ .../e2a8c5d1f9b3_index_articles_fetched_at.py | 27 +++++++++++++++++++
+ tests/test_articles_fetched_at_index.py       | 27 +++++++++++++++++++
+ 4 files changed, 59 insertions(+)
+ create mode 100644 migrations/versions/e2a8c5d1f9b3_index_articles_fetched_at.py
+ create mode 100644 tests/test_articles_fetched_at_index.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ada1926..73ffa33 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -36,6 +36,10 @@ All notable changes to MuckScraper are documented here.
+   count as one running story when their headlines share a name (a person,
+   company or place, not a party, institution or US state) and their articles
+   are alike. One scandal had taken five of an edition's 20 places.
++- `articles.fetched_at` is indexed. The quality report, copy detector,
++  opinion linker, headline generator and scrape blocklist page all select
++  articles fetched since some time and scanned the whole table to do it.
++  Run `./install.sh` to apply the migration.
+ 
+ ### Fixed
+ - An edition no longer drops a story as a "duplicate" of an unrelated one
+diff --git a/aggregator/models.py b/aggregator/models.py
+index 86c4d4d..1bc095c 100644
+--- a/aggregator/models.py
++++ b/aggregator/models.py
+@@ -172,6 +172,7 @@ class Article(db.Model):
+         db.Index("ix_articles_outlet_id",  "outlet_id"),
+         db.Index("ix_articles_story_id",   "story_id"),
+         db.Index("ix_articles_bias_score", "bias_score"),
++        db.Index("ix_articles_fetched_at", "fetched_at"),
+         db.Index("ix_articles_search_vector", "search_vector", postgresql_using="gin"),
+         db.Index("ix_articles_title_trgm", "title", postgresql_using="gin", postgresql_ops={"title": "gin_trgm_ops"}),
+     )
+diff --git a/migrations/versions/e2a8c5d1f9b3_index_articles_fetched_at.py b/migrations/versions/e2a8c5d1f9b3_index_articles_fetched_at.py
+new file mode 100644
+index 0000000..680a0be
+--- /dev/null
++++ b/migrations/versions/e2a8c5d1f9b3_index_articles_fetched_at.py
+@@ -0,0 +1,27 @@
++"""Index articles.fetched_at.
++
++Revision ID: e2a8c5d1f9b3
++Revises: d3b8f6a1e2c9
++Create Date: 2026-11-30
++
++The quality report, copy detector, opinion linker, headline generator, edition
++content pass and the scrape blocklist page all select articles fetched since
++some time, which scanned the whole table on every call.
++"""
++from alembic import op
++
++revision = 'e2a8c5d1f9b3'
++down_revision = 'd3b8f6a1e2c9'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    # IF NOT EXISTS: create_app() and the scheduler run db.create_all(), which
++    # creates the index from the model before this migration runs on a live
++    # install.
++    op.execute("CREATE INDEX IF NOT EXISTS ix_articles_fetched_at ON articles (fetched_at)")
++
++
++def downgrade():
++    op.execute("DROP INDEX IF EXISTS ix_articles_fetched_at")
+diff --git a/tests/test_articles_fetched_at_index.py b/tests/test_articles_fetched_at_index.py
+new file mode 100644
+index 0000000..e1b2c33
+--- /dev/null
++++ b/tests/test_articles_fetched_at_index.py
+@@ -0,0 +1,27 @@
++"""articles.fetched_at has an index, and the migration that adds it is the head."""
++import re
++import unittest
++from pathlib import Path
++
++from aggregator.models import Article
++
++VERSIONS = Path(__file__).resolve().parent.parent / "migrations" / "versions"
++
++
++class FetchedAtIndexTests(unittest.TestCase):
++    def test_model_declares_the_index(self):
++        names = {i.name: [c.name for c in i.columns] for i in Article.__table__.indexes}
++        self.assertEqual(names.get("ix_articles_fetched_at"), ["fetched_at"])
++
++    def test_migration_chain_has_one_head(self):
++        revisions, parents = set(), set()
++        for path in VERSIONS.glob("*.py"):
++            text = path.read_text()
++            revisions.add(re.search(r"^revision\s*=\s*['\"](\w+)", text, re.M).group(1))
++            down = re.search(r"^down_revision\s*=\s*(.+)$", text, re.M).group(1)
++            parents.update(re.findall(r"['\"](\w+)['\"]", down))
++        self.assertEqual(len(revisions - parents), 1)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+

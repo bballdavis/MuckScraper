@@ -1,0 +1,457 @@
+From 8ece1a360ae0b6cbd2622183f930a5f4abc5426c Mon Sep 17 00:00:00 2001
+From: Philip Davis <46248315+bballdavis@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 07:22:18 +0000
+Subject: [PATCH] Apply the saved theme and sidebar state before first paint
+
+Each page applied the saved theme from a script at its end, so a dark-theme
+reader saw a light page flip to dark. static/js/theme_toggle.js now loads in
+<head> on Headlines, All Stories, the story, article, Op/Ed and editions pages
+and the login page, replacing each page's own copy.
+
+It also sets html[data-sidebar] from the saved menu state. feed_header.css
+already keys the top bar's offset on that attribute, but nothing set it, so a
+collapsed sidebar painted open and slid shut once sidebar_script.html ran,
+dragging the centred search with it. sidebar_styles.html collapses the menu
+from the attribute until the .collapsed class takes over.
+---
+ CHANGELOG.md                              |  7 +++
+ aggregator/static/js/theme_toggle.js      |  6 +++
+ aggregator/templates/article.html         | 15 +-----
+ aggregator/templates/articles.html        | 17 +------
+ aggregator/templates/edition_opinion.html | 15 +-----
+ aggregator/templates/editions.html        | 15 +-----
+ aggregator/templates/headlines_feed.html  | 15 +-----
+ aggregator/templates/login.html           |  5 +-
+ aggregator/templates/oped.html            | 14 +-----
+ aggregator/templates/oped_piece.html      | 14 +-----
+ aggregator/templates/sidebar_script.html  |  2 +
+ aggregator/templates/sidebar_styles.html  |  8 +++
+ aggregator/templates/story.html           | 15 +-----
+ tests/test_first_paint.py                 | 59 +++++++++++++++++++++++
+ 14 files changed, 91 insertions(+), 116 deletions(-)
+ create mode 100644 tests/test_first_paint.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 958ce0d..745f5b1 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -43,6 +43,13 @@ All notable changes to MuckScraper are documented here.
+   are alike. One scandal had taken five of an edition's 20 places.
+ 
+ ### Fixed
++- Pages settle at first paint. The saved theme was applied by a script at the
++  end of each page, so a dark-theme reader saw a light page flip to dark; the
++  theme script now loads in `<head>` on Headlines, All Stories, the story,
++  article, Op/Ed and editions pages and the login page. It also sets
++  `html[data-sidebar]` from the saved menu state, which `feed_header.css`
++  already expected, so a collapsed sidebar starts collapsed and the centred
++  search no longer slides over once the page's script runs.
+ - An edition no longer drops a story as a "duplicate" of an unrelated one
+   because two of their article titles look alike (a newsletter title covering
+   two stories, or two events in one place); near-identical titles now also
+diff --git a/aggregator/static/js/theme_toggle.js b/aggregator/static/js/theme_toggle.js
+index b7771ce..fb1a771 100644
+--- a/aggregator/static/js/theme_toggle.js
++++ b/aggregator/static/js/theme_toggle.js
+@@ -3,9 +3,15 @@
+ // so the saved theme applies before first paint. The button's Dark/Light
+ // text is switched by CSS (theme_toggle_label in icons.html), so this
+ // never rewrites it.
++// It also sets html[data-sidebar] to the saved menu state, so the sidebar
++// (sidebar_styles.html) and the centred search (feed_header.css) are in place
++// at first paint instead of sliding there once sidebar_script.html runs at the
++// end of the page.
+ (function () {
+     try {
+         document.documentElement.setAttribute('data-theme', localStorage.getItem('muckscraper-theme') || 'light');
++        document.documentElement.setAttribute('data-sidebar',
++            localStorage.getItem('muckscraper-sidebar') === 'collapsed' ? 'collapsed' : 'expanded');
+     } catch (e) {}
+ })();
+ 
+diff --git a/aggregator/templates/article.html b/aggregator/templates/article.html
+index a249a4b..ecc4baa 100644
+--- a/aggregator/templates/article.html
++++ b/aggregator/templates/article.html
+@@ -16,6 +16,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>{{ article.title }} — MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <style>
+         :root {
+             --shadow:        0 10px 30px rgba(0,0,0,0.08);
+@@ -515,20 +516,6 @@
+ <script>
+     {% include 'sidebar_script.html' %}
+ 
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
+-    applyTheme(savedTheme);
+-
+     const aiTaskStartUrl = "{{ url_for('admin.start_ai_task') }}";
+     const aiTaskStatusTemplate = "{{ url_for('admin.ai_task_status', task_type='TASK_TYPE', resource_id=999999) }}";
+     const activeAiTaskPolls = new Map();
+diff --git a/aggregator/templates/articles.html b/aggregator/templates/articles.html
+index f3940a3..a7e0a6c 100644
+--- a/aggregator/templates/articles.html
++++ b/aggregator/templates/articles.html
+@@ -24,6 +24,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>MuckScraper: All the muck that's fit to scrape</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/story_card.css') }}">
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/feed_header.css') }}">
+     <script src="{{ url_for('static', filename='js/feed_header.js') }}" defer></script>
+@@ -191,22 +192,6 @@
+ <div id="ai-task-status" style="display:none; position:fixed; right:20px; bottom:20px; max-width:320px; padding:12px 14px; border-radius:12px; border:1px solid var(--border); background:var(--surface); color:var(--text-muted); font-size:13px; box-shadow:0 10px 30px rgba(0,0,0,0.08); z-index:1200;"></div>
+ 
+ <script>
+-    // ── Theme ──
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    // Apply saved theme on load
+-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
+-    applyTheme(savedTheme);
+-
+     {% include 'sidebar_script.html' %}
+ 
+     const aiTaskStartUrl = "{{ url_for('admin.start_ai_task') }}";
+diff --git a/aggregator/templates/edition_opinion.html b/aggregator/templates/edition_opinion.html
+index b21200c..8d7bf9d 100644
+--- a/aggregator/templates/edition_opinion.html
++++ b/aggregator/templates/edition_opinion.html
+@@ -14,6 +14,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>Opinion — MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/story_card.css') }}">
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/oped_columns.css') }}">
+     <style>
+@@ -116,20 +117,6 @@
+ {% block scripts %}
+ 
+ <script>
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
+-    applyTheme(savedTheme);
+-
+     {% include 'sidebar_script.html' %}
+ </script>
+ <script src="{{ url_for('static', filename='js/local_time.js') }}" data-timezone="{{ config['DISPLAY_TIMEZONE'] }}"></script>
+diff --git a/aggregator/templates/editions.html b/aggregator/templates/editions.html
+index 85de1d8..760a259 100644
+--- a/aggregator/templates/editions.html
++++ b/aggregator/templates/editions.html
+@@ -13,6 +13,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>Past editions — MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <style>
+         * { box-sizing: border-box; margin: 0; padding: 0; }
+         body {
+@@ -113,20 +114,6 @@
+ {% block scripts %}
+ 
+ <script>
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
+-    applyTheme(savedTheme);
+-
+     {% include 'sidebar_script.html' %}
+ </script>
+ <script src="{{ url_for('static', filename='js/local_time.js') }}" data-timezone="{{ config['DISPLAY_TIMEZONE'] }}"></script>
+diff --git a/aggregator/templates/headlines_feed.html b/aggregator/templates/headlines_feed.html
+index d5cdac6..fb6c368 100644
+--- a/aggregator/templates/headlines_feed.html
++++ b/aggregator/templates/headlines_feed.html
+@@ -16,6 +16,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>Headlines — MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/story_card.css') }}">
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/feed_header.css') }}">
+     <script src="{{ url_for('static', filename='js/feed_header.js') }}" defer></script>
+@@ -101,20 +102,6 @@
+ {% block scripts %}
+ 
+ <script>
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
+-    applyTheme(savedTheme);
+-
+     {% include 'sidebar_script.html' %}
+ </script>
+ <script src="{{ url_for('static', filename='js/local_time.js') }}" data-timezone="{{ config['DISPLAY_TIMEZONE'] }}"></script>
+diff --git a/aggregator/templates/login.html b/aggregator/templates/login.html
+index 89a27d4..a01cfa4 100644
+--- a/aggregator/templates/login.html
++++ b/aggregator/templates/login.html
+@@ -9,6 +9,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>Login — MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <style>
+         * { box-sizing: border-box; margin: 0; padding: 0; }
+         body {
+@@ -126,9 +127,5 @@
+     {% endif %}
+ </div>
+ 
+-<script>
+-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
+-    document.documentElement.setAttribute('data-theme', savedTheme);
+-</script>
+ </body>
+ </html>
+diff --git a/aggregator/templates/oped.html b/aggregator/templates/oped.html
+index ebf7710..08fae27 100644
+--- a/aggregator/templates/oped.html
++++ b/aggregator/templates/oped.html
+@@ -19,6 +19,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>Op/Ed | MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/story_card.css') }}">
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/oped_columns.css') }}">
+     <style>
+@@ -267,19 +268,6 @@
+ {% block scripts %}
+ 
+ <script>
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    applyTheme(localStorage.getItem('muckscraper-theme') || 'light');
+-
+     {% include 'sidebar_script.html' %}
+ </script>
+ 
+diff --git a/aggregator/templates/oped_piece.html b/aggregator/templates/oped_piece.html
+index caafdea..183e1dd 100644
+--- a/aggregator/templates/oped_piece.html
++++ b/aggregator/templates/oped_piece.html
+@@ -19,6 +19,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>{{ piece.title }} — Op/Ed — MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <style>
+         :root { --shadow: 0 10px 30px rgba(0,0,0,0.08); }
+         [data-theme="dark"] { --shadow: 0 15px 40px rgba(0,0,0,0.4); }
+@@ -296,19 +297,6 @@
+ 
+ <script>
+     {% include 'sidebar_script.html' %}
+-
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    applyTheme(localStorage.getItem('muckscraper-theme') || 'light');
+ </script>
+ 
+ <script src="{{ url_for('static', filename='js/local_time.js') }}" data-timezone="{{ config['DISPLAY_TIMEZONE'] }}"></script>
+diff --git a/aggregator/templates/sidebar_script.html b/aggregator/templates/sidebar_script.html
+index 3f4d31c..704ae59 100644
+--- a/aggregator/templates/sidebar_script.html
++++ b/aggregator/templates/sidebar_script.html
+@@ -47,6 +47,8 @@
+             const collapsed = savedSidebar === 'collapsed';
+             sidebar.classList.toggle('collapsed', collapsed);
+         }
++        // The class now holds the state theme_toggle.js set before paint.
++        document.documentElement.removeAttribute('data-sidebar');
+         syncSidebarAccess();
+     }
+     // Every header gets the same normal-flow slot, on desktop and mobile.
+diff --git a/aggregator/templates/sidebar_styles.html b/aggregator/templates/sidebar_styles.html
+index a71fd57..a59cb88 100644
+--- a/aggregator/templates/sidebar_styles.html
++++ b/aggregator/templates/sidebar_styles.html
+@@ -38,6 +38,14 @@
+     box-shadow: none;
+ }
+ 
++/* Collapsed from first paint when the reader left it collapsed
++   (html[data-sidebar], static/js/theme_toggle.js); the .collapsed class takes
++   over once sidebar_script.html runs. Desktop only: phones start closed. */
++@media (min-width: 769px) and (min-height: 501px) {
++    html[data-sidebar="collapsed"] .sidebar { width: 0; min-width: 0; border-right: none; box-shadow: none; }
++    html[data-sidebar="collapsed"] .sidebar + .sidebar-toggle-btn { left: 0; }
++}
++
+ .sidebar-inner {
+     display: flex;
+     flex-direction: column;
+diff --git a/aggregator/templates/story.html b/aggregator/templates/story.html
+index 0f89ba8..a7a26f3 100644
+--- a/aggregator/templates/story.html
++++ b/aggregator/templates/story.html
+@@ -18,6 +18,7 @@
+     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon_180.png') }}">
+     <title>{{ story.display_headline }} — MuckScraper</title>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
++    <script src="{{ url_for('static', filename='js/theme_toggle.js') }}"></script>
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/oped_columns.css') }}">
+     <style>
+         :root {
+@@ -364,20 +365,6 @@
+ <script>
+     {% include 'sidebar_script.html' %}
+ 
+-    function applyTheme(theme) {
+-        document.documentElement.setAttribute('data-theme', theme);
+-    }
+-
+-    function toggleTheme() {
+-        const current = document.documentElement.getAttribute('data-theme');
+-        const next = current === 'dark' ? 'light' : 'dark';
+-        localStorage.setItem('muckscraper-theme', next);
+-        applyTheme(next);
+-    }
+-
+-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
+-    applyTheme(savedTheme);
+-
+     const aiTaskStartUrl = "{{ url_for('admin.start_ai_task') }}";
+     const aiTaskStatusTemplate = "{{ url_for('admin.ai_task_status', task_type='TASK_TYPE', resource_id=999999) }}";
+     const activeAiTaskPolls = new Map();
+diff --git a/tests/test_first_paint.py b/tests/test_first_paint.py
+new file mode 100644
+index 0000000..a6a1fc8
+--- /dev/null
++++ b/tests/test_first_paint.py
+@@ -0,0 +1,59 @@
++"""Pages apply the saved theme and sidebar state before first paint."""
++import re
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent / "aggregator"
++TEMPLATES = ROOT / "templates"
++PAGES = ["headlines_feed", "articles", "article", "story", "login", "oped", "oped_piece",
++         "editions", "edition_opinion"]
++
++
++def _source(name):
++    return (TEMPLATES / f"{name}.html").read_text()
++
++
++class FirstPaintTests(unittest.TestCase):
++    def test_theme_script_loads_in_head_not_at_the_end(self):
++        for name in PAGES:
++            text = _source(name)
++            head = text.split("</head>")[0]
++            self.assertIn("js/theme_toggle.js", head, name)
++            self.assertLess(head.index("css/theme.css"), head.index("js/theme_toggle.js"), name)
++
++    def test_pages_no_longer_carry_their_own_copy(self):
++        for name in PAGES:
++            text = _source(name)
++            self.assertNotIn("function applyTheme", text, name)
++            self.assertNotIn("const savedTheme", text, name)
++
++    def test_script_sets_theme_and_sidebar_state(self):
++        js = (ROOT / "static" / "js" / "theme_toggle.js").read_text()
++        self.assertIn("setAttribute('data-theme'", js)
++        self.assertRegex(js, r"setAttribute\('data-sidebar',\s*localStorage\.getItem\('muckscraper-sidebar'\) === 'collapsed' \? 'collapsed' : 'expanded'")
++        self.assertIn("function toggleTheme", js)
++
++    def test_sidebar_script_hands_over_to_the_class(self):
++        text = _source("sidebar_script")
++        self.assertIn("removeAttribute('data-sidebar')", text)
++
++    def test_collapsed_state_has_css_before_the_class_exists(self):
++        css = _source("sidebar_styles")
++        self.assertRegex(css, r'html\[data-sidebar="collapsed"\] \.sidebar\s*\{[^}]*width: 0')
++        # The top bar's offset already keys off the same attribute.
++        header = (ROOT / "static" / "css" / "feed_header.css").read_text()
++        self.assertIn(':root[data-sidebar="collapsed"]', header)
++
++    def test_a_full_page_that_calls_toggle_theme_defines_or_loads_it(self):
++        """toggleTheme() now comes from theme_toggle.js on the pages above, so
++        no full page may call it without that script or a copy of its own."""
++        for path in TEMPLATES.glob("*.html"):
++            text = path.read_text()
++            if "<html" not in text or "toggleTheme()" not in text:
++                continue
++            self.assertTrue(
++                "theme_toggle.js" in text or "function toggleTheme" in text, path.name)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+
