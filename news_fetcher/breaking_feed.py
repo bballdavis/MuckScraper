@@ -19,6 +19,8 @@ import re
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
+from sqlalchemy.orm import defer
+
 from aggregator import breaking, feed_health
 from aggregator.models import FeedEntry, RssFeed, Story, db
 
@@ -33,8 +35,20 @@ MAX_ENTRIES_PER_FEED = 30
 
 _MARKER = re.compile(r"^\s*(breaking(\s+news)?|live|developing|just in)\b\s*[:|\-–—]|\blive updates\b", re.I)
 
-# feed URL -> (etag, modified), for conditional GETs. Per process.
+# feed URL -> (etag, modified, body hash), for conditional GETs and for feeds
+# that ignore them but send the same bytes. Per process.
 _validators = {}
+# One session for the poller: ~100 feeds every few minutes, several on the
+# same hosts, so connections (and their TLS handshakes) are reused.
+_session = None
+
+
+def _http():
+    global _session
+    if _session is None:
+        import requests
+        _session = requests.Session()
+    return _session
 
 
 # low_value_article_reason() results Breaking keeps: live blogs and video
@@ -80,19 +94,44 @@ def same_event(tokens_a, tokens_b):
 
 def cluster(entries):
     """Group entries (oldest first) into events. Returns a list of lists of
-    entries; each list's first entry reported it first."""
-    events = []
+    entries; each list's first entry reported it first.
+
+    The result is what comparing every entry with every earlier event gives
+    (the first event, in order, with a member that is the same_event()), found
+    faster in two ways. Entries are visited oldest first, so events begin in
+    time order and the ones still open to an entry (their first entry less
+    than CLUSTER_SPAN older) are a suffix of the list: `start` moves past the
+    closed ones. And a token index over the members finds those that share
+    three or more words with the entry, instead of testing all of them (the
+    plain loop was every entry against every event in the window, quadratic,
+    every poll)."""
+    events = []        # [[(entry, tokens)]]
+    members = []       # member id -> (event index, token count)
+    index = {}         # token -> [member id]
+    start = 0
     for entry in sorted(entries, key=lambda e: (e.published_at, e.id or 0)):
         tokens = _tokens(entry.title)
-        for event in events:
-            first = event[0][0]
-            if entry.published_at - first.published_at > CLUSTER_SPAN:
+        while start < len(events) and entry.published_at - events[start][0][0].published_at > CLUSTER_SPAN:
+            start += 1
+        shared = {}
+        for token in tokens:
+            for member in index.get(token, ()):
+                shared[member] = shared.get(member, 0) + 1
+        found = None
+        for member, count in shared.items():
+            event_no, size = members[member]
+            if event_no < start or count < 3:
                 continue
-            if any(same_event(tokens, other) for _, other in event):
-                event.append((entry, tokens))
-                break
-        else:
-            events.append([(entry, tokens)])
+            if count / max(1, min(len(tokens), size)) >= 0.4 and (found is None or event_no < found):
+                found = event_no
+        if found is None:
+            found = len(events)
+            events.append([])
+        events[found].append((entry, tokens))
+        member = len(members)
+        members.append((found, len(tokens)))
+        for token in tokens:
+            index.setdefault(token, []).append(member)
     return [[e for e, _ in event] for event in events]
 
 
@@ -100,15 +139,61 @@ def _outlet_key(name):
     return re.sub(r"[^a-z0-9]", "", (name or "").lower())
 
 
-def _already_a_story(tokens, published_at, stories):
-    """Whether a story made before this event began already covers it."""
-    for story in stories:
-        if story.created_at and story.created_at >= published_at:
-            continue
-        for title in (story.headline, story.title):
-            if title and same_event(tokens, _tokens(title)):
+class _StoryTokens:
+    """The recent stories' headlines and titles, tokenised once per poll and
+    indexed by word, so an event is compared only with the stories that share
+    three or more words with it (it was every story, for every event)."""
+
+    def __init__(self, stories):
+        self.sets = []      # [(created_at, tokens)] per headline / title
+        self.index = {}     # token -> [position in sets]
+        for title, headline, created_at in stories:
+            for text in (headline, title):
+                if not text:
+                    continue
+                tokens = _tokens(text)
+                for token in tokens:
+                    self.index.setdefault(token, []).append(len(self.sets))
+                self.sets.append((created_at, tokens))
+
+    def covers(self, tokens, published_at):
+        """Whether a story made before `published_at` covers the event."""
+        shared = {}
+        for token in tokens:
+            for pos in self.index.get(token, ()):
+                shared[pos] = shared.get(pos, 0) + 1
+        for pos, count in shared.items():
+            if count < 3:
+                continue
+            created_at, story_tokens = self.sets[pos]
+            if created_at and created_at >= published_at:
+                continue
+            if count / max(1, min(len(tokens), len(story_tokens))) >= 0.4:
                 return True
-    return False
+        return False
+
+
+def _already_a_story(tokens, published_at, stories):
+    """Whether a story made before this event began already covers it.
+    `stories` is a _StoryTokens."""
+    return stories.covers(tokens, published_at)
+
+
+# entry id -> whether is_junk() said so, under the blocks it was asked with.
+# An entry's title and URL never change, so it is asked again only when a
+# Blocklist rule has (the answer was recomputed for every entry every poll).
+_junk_verdicts = {"signature": None, "by_id": {}}
+
+
+def _junk_cached(entry, blocks):
+    signature = (tuple(blocks.sources), tuple(blocks.title_keywords))
+    if _junk_verdicts["signature"] != signature:
+        _junk_verdicts["signature"] = signature
+        _junk_verdicts["by_id"] = {}
+    verdicts = _junk_verdicts["by_id"]
+    if entry.id not in verdicts:
+        verdicts[entry.id] = is_junk(entry.title, entry.url, blocks)
+    return verdicts[entry.id]
 
 
 def mark_breaking(now=None):
@@ -119,20 +204,30 @@ def mark_breaking(now=None):
     from aggregator.blocklist import IngestionBlocks
     blocks = IngestionBlocks()
     entries = []
-    for e in FeedEntry.query.filter(FeedEntry.published_at >= since).all():
+    # The text and image columns aren't used here; leave them in the database.
+    rows = (FeedEntry.query.options(defer(FeedEntry.content), defer(FeedEntry.image_url), defer(FeedEntry.link))
+            .filter(FeedEntry.published_at >= since).all())
+    # Entries that left the window no longer need their verdict kept.
+    live = {e.id for e in rows}
+    for stale in [i for i in _junk_verdicts["by_id"] if i not in live]:
+        del _junk_verdicts["by_id"][stale]
+    for e in rows:
         # Stored before a block was added, or before the filter existed.
-        if is_junk(e.title, e.url, blocks):
+        if _junk_cached(e, blocks):
             e.is_breaking = False
             e.cluster_id = None
             continue
         entries.append(e)
-    stories = (Story.query.with_entities(Story.title, Story.headline, Story.created_at)
-               .filter(Story.created_at >= since - STORY_LOOKBACK).all())
+    stories = None  # tokenised on the first event that needs it
     flagged = 0
     for event in cluster(entries):
         first = event[0]
         outlets = {_outlet_key(e.source_name) for e in event}
         is_event = len(outlets) >= MIN_OUTLETS or any(is_marked(e.title) for e in event)
+        if is_event and first.published_at >= now - breaking.WINDOW and stories is None:
+            stories = _StoryTokens(
+                Story.query.with_entities(Story.title, Story.headline, Story.created_at)
+                .filter(Story.created_at >= since - STORY_LOOKBACK).all())
         is_breaking = (is_event and first.published_at >= now - breaking.WINDOW
                        and not _already_a_story(_tokens(first.title), first.published_at, stories))
         for e in event:
@@ -148,7 +243,7 @@ def poll_feeds(now=None):
     """Read every enabled general feed, store new headlines, link the ones the
     pipeline has scraped since, flag breaking events and prune old entries.
     Returns a small metrics dict."""
-    from news_fetcher.rss_fetcher import read_feed_headlines
+    from news_fetcher.rss_fetcher import read_feed_headlines_ex
     now = now or datetime.utcnow()
     from aggregator.blocklist import IngestionBlocks
     blocks = IngestionBlocks()
@@ -157,10 +252,11 @@ def poll_feeds(now=None):
         feeds.setdefault(row.url, row.fallback_url)
     metrics = {"feeds": len(feeds), "unchanged": 0, "failed": 0, "new": 0}
     for url, fallback in feeds.items():
-        etag, modified = _validators.get(url, (None, None))
+        etag, modified, body_hash = _validators.get(url, (None, None, None))
         try:
-            articles, read_url, etag, modified = read_feed_headlines(
-                url, max_entries=MAX_ENTRIES_PER_FEED, fallback_url=fallback, etag=etag, modified=modified)
+            articles, read_url, etag, modified, body_hash = read_feed_headlines_ex(
+                url, max_entries=MAX_ENTRIES_PER_FEED, fallback_url=fallback, etag=etag, modified=modified,
+                session=_http(), body_hash=body_hash)
         except Exception as e:
             db.session.rollback()
             metrics["failed"] += 1
@@ -168,7 +264,7 @@ def poll_feeds(now=None):
             feed_health.record_feed_read(url, feed_health.STATUS_ERROR, error=str(e))
             continue
         if read_url == url:
-            _validators[url] = (etag, modified)
+            _validators[url] = (etag, modified, body_hash)
         if articles is None:
             metrics["unchanged"] += 1
             feed_health.record_feed_read(url, feed_health.STATUS_OK)

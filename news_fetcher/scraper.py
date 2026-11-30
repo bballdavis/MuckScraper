@@ -22,7 +22,7 @@ HEADERS_DEFAULT = {
 
 # The allowlist lives in aggregator/html_safety.py so the templates filter
 # with exactly the same rules at render time.
-from aggregator.html_safety import ALLOWED_ATTRIBUTES, ALLOWED_TAGS, sanitize_html  # noqa: E402,F401
+from aggregator.html_safety import ALLOWED_ATTRIBUTES, ALLOWED_TAGS, clean_inline, sanitize_html  # noqa: E402,F401
 from news_fetcher import nyt_api  # noqa: E402
 from news_fetcher.bylines import author_from_html, jsonld_items  # noqa: E402
 from news_fetcher import wire_carriers  # noqa: E402
@@ -144,11 +144,30 @@ def _empty_retry_cache():
     return {"domains": {}, "urls": {}}
 
 
-def _load_retry_cache():
+# The retry cache is one JSON setting of up to 500 URLs and 500 domains. Every
+# scrape used to read it whole from the database, parse it, and (on nearly
+# every outcome) serialise it whole and commit it, with the scrape threads
+# queued on a lock for it. It now lives in this process: read from the
+# database when first needed (and again after RETRY_CACHE_RELOAD_SECONDS, so
+# an edit from elsewhere shows up), written back at most every
+# RETRY_CACHE_FLUSH_SECONDS and when a batch ends (flush_retry_cache). The
+# worst a restart loses is the last few seconds of cooldowns.
+RETRY_CACHE_FLUSH_SECONDS = 5
+RETRY_CACHE_RELOAD_SECONDS = 60
+_retry_state = {"cache": None, "loaded_at": 0.0, "saved_at": 0.0, "dirty": False}
+_retry_state_lock = threading.Lock()
+
+
+def _monotonic():
+    import time
+    return time.monotonic()
+
+
+def _read_retry_cache_setting():
     try:
         from flask import has_app_context
         if not has_app_context():
-            return _empty_retry_cache()
+            return None
 
         from aggregator.models import AppSetting
         setting = AppSetting.query.filter_by(key=RETRY_CACHE_SETTING_KEY).first()
@@ -166,11 +185,11 @@ def _load_retry_cache():
         return _empty_retry_cache()
 
 
-def _save_retry_cache(cache):
+def _write_retry_cache_setting(cache):
     try:
         from flask import has_app_context
         if not has_app_context():
-            return
+            return False
 
         from aggregator import db
         from aggregator.models import AppSetting
@@ -182,8 +201,63 @@ def _save_retry_cache(cache):
         else:
             db.session.add(AppSetting(key=RETRY_CACHE_SETTING_KEY, value=payload))
         db.session.commit()
+        return True
     except Exception as exc:
         logger.info(f"  [Scraper] Retry cache save skipped: {exc}")
+        return False
+
+
+def _load_retry_cache():
+    """The retry cache (callers change it in place and hand it to
+    _save_retry_cache)."""
+    now = _monotonic()
+    with _retry_state_lock:
+        cache = _retry_state["cache"]
+        if cache is not None and (_retry_state["dirty"] or now - _retry_state["loaded_at"] < RETRY_CACHE_RELOAD_SECONDS):
+            return cache
+    fresh = _read_retry_cache_setting()
+    if fresh is None:  # no app context: nothing to remember it in
+        return _empty_retry_cache()
+    with _retry_state_lock:
+        _retry_state.update(cache=fresh, loaded_at=now)
+    return fresh
+
+
+def _save_retry_cache(cache):
+    from flask import has_app_context
+    if not has_app_context():  # nowhere to keep it, as before
+        return
+    now = _monotonic()
+    with _retry_state_lock:
+        _retry_state["cache"] = cache
+        _retry_state["dirty"] = True
+        due = now - _retry_state["saved_at"] >= RETRY_CACHE_FLUSH_SECONDS
+    if due:
+        flush_retry_cache()
+
+
+def flush_retry_cache():
+    """Write the retry cache to the database if it has changed since."""
+    with _retry_cache_lock:
+        _flush_retry_cache()
+
+
+def _flush_retry_cache():
+    with _retry_state_lock:
+        if not _retry_state["dirty"] or _retry_state["cache"] is None:
+            return
+        snapshot = json.loads(json.dumps(_retry_state["cache"]))
+        _retry_state["dirty"] = False
+    if _write_retry_cache_setting(snapshot):
+        with _retry_state_lock:
+            _retry_state["saved_at"] = _monotonic()
+    else:
+        with _retry_state_lock:
+            _retry_state["dirty"] = True
+
+
+import atexit  # noqa: E402
+atexit.register(flush_retry_cache)
 
 
 def _prune_retry_cache(cache, now=None):
@@ -256,7 +330,7 @@ def _should_cache_retry_result(result):
 
 # Ingestion scrapes on a thread pool (news_fetcher/workpool.py); the cache is
 # one app_settings row, read, changed and written back, so writers take turns.
-_retry_cache_lock = threading.Lock()
+_retry_cache_lock = threading.RLock()
 
 
 def update_retry_cache(url, result, now=None):
@@ -325,6 +399,11 @@ def _update_retry_cache(url, result, now=None):
 
 def get_retry_deferral(url, now=None):
     """Return an active retry deferral for this URL or domain, if any."""
+    with _retry_cache_lock:
+        return _get_retry_deferral(url, now)
+
+
+def _get_retry_deferral(url, now=None):
     now = now or _utcnow()
     cache = _prune_retry_cache(_load_retry_cache(), now=now)
     domain = get_domain(url)
@@ -570,6 +649,23 @@ _ARTICLE_TYPES = {
 }
 
 
+_parsed = threading.local()
+
+
+def _soup_of(html):
+    """The parsed page, read-only, parsed once per page: a scrape used to
+    parse the same HTML five or six times (share image, metadata, variant
+    links, byline, the bs4 fallback), each with the pure-Python parser, which
+    is about twice as slow as lxml's. The last page parsed on this thread is
+    kept; callers must not modify what they get."""
+    cached = getattr(_parsed, "entry", None)
+    if cached is not None and cached[0] is html:
+        return cached[1]
+    soup = BeautifulSoup(html, "lxml")
+    _parsed.entry = (html, soup)
+    return soup
+
+
 def _is_article_type(item):
     if not isinstance(item, dict):
         return False
@@ -592,7 +688,7 @@ def extract_structured_metadata(html, url):
     schema.org/article meta tags. Returns sanitized HTML or None.
     """
     try:
-        soup = BeautifulSoup(html, "html.parser")
+        soup = _soup_of(html)
     except Exception as e:
         logger.info(f"  [Metadata] Parse error for {url[:60]}: {e}")
         return None
@@ -662,9 +758,9 @@ def extract_structured_metadata(html, url):
         if headline:
             clean_hl = _clean_text(headline)
             if clean_hl:
-                parts.append(f"<h2>{bleach.clean(clean_hl, strip=True)}</h2>")
+                parts.append(f"<h2>{clean_inline(clean_hl)}</h2>")
         for p in paragraphs:
-            cleaned_p = bleach.clean(p, strip=True)
+            cleaned_p = clean_inline(p)
             if cleaned_p:
                 parts.append(f"<p>{cleaned_p}</p>")
 
@@ -693,7 +789,7 @@ def extract_page_image(html, url):
     """The article's share image from its HTML: og:image, twitter:image,
     link rel=image_src, then a JSON-LD `image`. None when there is none."""
     try:
-        soup = BeautifulSoup(html, "html.parser")
+        soup = _soup_of(html)
     except Exception:
         return None
     for attrs in (
@@ -743,7 +839,7 @@ def build_variant_urls(url, html=None):
 
     if html:
         try:
-            soup = BeautifulSoup(html, "html.parser")
+            soup = _soup_of(html)
             canonical = soup.find("link", rel=lambda value: value and "canonical" in value.lower())
             if canonical and canonical.get("href"):
                 add(urljoin(url, canonical["href"]))
@@ -788,22 +884,29 @@ def build_variant_urls(url, html=None):
     return variants
 
 
-def extract_article_html_bs4(url, headers=None):
+def extract_article_html_bs4(url, headers=None, html=None):
     """
     Scrape article using BS4 and return sanitized HTML string.
     Falls back to readability if direct extraction fails.
+
+    `html` is the page the caller already fetched and has already run
+    readability on: it is then neither downloaded again nor sent through
+    readability again (a page that failed once fails the same way; that was a
+    second download and a second parse for every article readability could
+    not read).
     """
     if headers is None:
         headers = HEADERS_DEFAULT
     try:
-        response = requests.get(url, headers=headers, timeout=10)
-        response.raise_for_status()
-        html = response.text
+        if html is None:
+            response = requests.get(url, headers=headers, timeout=10)
+            response.raise_for_status()
+            html = response.text
 
-        # Try readability first — it's smarter than manual selectors
-        content = extract_with_readability(html, url)
-        if content:
-            return content
+            # Try readability first — it's smarter than manual selectors
+            content = extract_with_readability(html, url)
+            if content:
+                return content
 
         # Fall back to manual BS4 extraction
         soup = BeautifulSoup(html, "html.parser")
@@ -866,7 +969,10 @@ def scrape_article(url, fallback_content=None, force=False):
     NYT_API_KEY is set. The API text is used only when it is longer than what
     the publisher pass found.
     """
-    result = _scrape_publisher(url, fallback_content=fallback_content, force=force)
+    try:
+        result = _scrape_publisher(url, fallback_content=fallback_content, force=force)
+    finally:
+        _parsed.entry = None  # a parsed page is tens of MB; don't hold the last one per thread
     if result.status in (SCRAPE_STATUS_SUCCESS, SCRAPE_STATUS_SKIPPED) or not nyt_api.is_nyt_url(url):
         return result
 
@@ -878,7 +984,7 @@ def scrape_article(url, fallback_content=None, force=False):
         return result
     logger.info(f"  [Scraper] Using NYT API abstract for {url[:60]}")
     content = sanitize_html(
-        "<div>" + "".join(f"<p>{bleach.clean(p, strip=True)}</p>" for p in paragraphs) + "</div>"
+        "<div>" + "".join(f"<p>{clean_inline(p)}</p>" for p in paragraphs) + "</div>"
     )
     return ScrapeResult(
         content=content,
@@ -987,27 +1093,29 @@ def _scrape_publisher_pages(url, fallback_content, force, page_images):
         try:
             response = _fetch_html(candidate_url, headers=headers)
             http_status = response.status_code
+            # response.text decodes the body on every access; once.
+            page_html = response.text
             if not page_images:
-                page_images.append(extract_page_image(response.text, candidate_url))
+                page_images.append(extract_page_image(page_html, candidate_url))
                 if page_images[0] is None:
                     page_images.clear()
             # try_bs4(url) passes headers=None, which _fetch_html turns into
             # HEADERS_DEFAULT; comparing to HEADERS_DEFAULT alone never matched.
             if candidate_url == url and headers in (None, HEADERS_DEFAULT):
-                initial_html = response.text
-            content = wire_carriers.extract_body(response.text, candidate_url)
+                initial_html = page_html
+            content = wire_carriers.extract_body(page_html, candidate_url)
             if content:
                 return finalize_content(sanitize_html(content), f"{method}_carrier")
 
-            content = extract_with_readability(response.text, candidate_url)
+            content = extract_with_readability(page_html, candidate_url)
             if content:
                 return finalize_content(content, method)
 
-            content = extract_structured_metadata(response.text, candidate_url)
+            content = extract_structured_metadata(page_html, candidate_url)
             if content:
                 return finalize_content(content, f"{method}_metadata", SCRAPE_STATUS_FALLBACK)
 
-            content = extract_article_html_bs4(candidate_url, headers=headers)
+            content = extract_article_html_bs4(candidate_url, headers=headers, html=page_html)
             if content:
                 return finalize_content(content, method)
         except requests.HTTPError as exc:
@@ -1021,7 +1129,7 @@ def _scrape_publisher_pages(url, fallback_content, force, page_images):
 
     def with_author(result):
         if initial_html and result is not None:
-            result.author = author_from_html(initial_html)
+            result.author = author_from_html(initial_html, soup=_soup_of(initial_html))
         if result is not None and wire_carriers.carrier_name(url):
             result.credits_wire = wire_carriers.credits_wire(initial_html, result.content)
         return result
@@ -1050,7 +1158,7 @@ def _scrape_publisher_pages(url, fallback_content, force, page_images):
 
     if fallback_content:
         logger.info(f"  [Scraper] Falling back to feed/API description for {url[:60]}")
-        content = sanitize_html(f"<div><p>{bleach.clean(_clean_text(fallback_content), strip=True)}</p></div>")
+        content = sanitize_html(f"<div><p>{clean_inline(_clean_text(fallback_content))}</p></div>")
         if len(_clean_text(fallback_content)) >= 80:
             return with_author(finalize_content(content, "feed_description", SCRAPE_STATUS_FALLBACK))
 
