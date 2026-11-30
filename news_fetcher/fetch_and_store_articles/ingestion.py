@@ -570,6 +570,8 @@ def store_articles(articles_data, topic_name, provider=None):
             _store_prepared(candidates, metrics, stories_touched, outlet_names)
 
     metrics["stories_touched"] = len(stories_touched)
+    from news_fetcher.scraper import flush_retry_cache
+    flush_retry_cache()
     logger.info(
         "Stored %s new articles for topic: %s (provider=%s, skipped=%s)",
         metrics["stored"],
