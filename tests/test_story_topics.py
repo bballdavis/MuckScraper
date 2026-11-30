@@ -89,3 +89,37 @@ def test_refresh_keeps_topics_when_no_article_has_any(app):
     db.session.flush()
     refresh_story_topics(story)
     assert [t.name for t in story.topics] == ["US News"]
+
+
+def test_refresh_recent_story_topics_catches_up_old_pile_ups(app):
+    from datetime import datetime, timedelta
+    from aggregator import db
+    from aggregator.models import Article, Story, Topic
+    from news_fetcher.fetch_and_store_articles.story_topics import refresh_recent_story_topics
+
+    news, sports = Topic(name="US News"), Topic(name="Sports")
+    now = datetime.utcnow()
+    recent = Story(title="recent pile-up", topics=[news, sports], created_at=now - timedelta(days=2))
+    clean = Story(title="already right", topics=[news], created_at=now - timedelta(days=2))
+    old = Story(title="out of range", topics=[news, sports], created_at=now - timedelta(days=200))
+    db.session.add_all([news, sports, recent, clean, old])
+    for story in (recent, clean, old):
+        for i in range(10):
+            db.session.add(Article(title=f"{story.title} {i}", url=f"https://example.com/{story.title}/{i}",
+                                   story=story, topics=[news] if i else [sports]))
+    # `recent` and `old` have 1 Sports article of 10 (under a quarter); `clean` has none that matter.
+    db.session.commit()
+
+    assert refresh_recent_story_topics(days=60, dry_run=True) == (2, 1)
+    db.session.expire_all()
+    assert {t.name for t in recent.topics} == {"US News", "Sports"}  # a dry run saves nothing
+
+    assert refresh_recent_story_topics(days=60) == (2, 1)
+    db.session.expire_all()
+    assert {t.name for t in recent.topics} == {"US News"}
+    assert {t.name for t in old.topics} == {"US News", "Sports"}  # past the window
+
+    assert refresh_recent_story_topics(days=None) == (3, 1)  # --all reaches it
+    db.session.expire_all()
+    assert {t.name for t in old.topics} == {"US News"}
+    assert refresh_recent_story_topics(days=None) == (3, 0)  # nothing left to change

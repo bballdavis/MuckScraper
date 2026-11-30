@@ -419,9 +419,10 @@ class ApiEndToEndTests(unittest.TestCase):
         self.assertTrue(all("why" in s for s in multi))
         self.assertEqual(self._get("/api/v1/stories?topic=Nope", token).status_code, 404)
 
-    def test_section_needs_a_third_of_the_articles(self):
-        """A big story that picked up Sports from one article out of four is
-        not a Sports story; one whose articles carry no topics keeps the
+    def test_section_needs_a_quarter_of_the_classified_articles(self):
+        """A big story that picked up Sports from one article in eight is not a
+        Sports story, but one in four is (the same quarter as
+        story_topics.py); one whose articles carry no topics keeps the
         story's own (aggregator/sections.py)."""
         from aggregator import db
         from aggregator.models import Article, Story, Topic
@@ -429,22 +430,31 @@ class ApiEndToEndTests(unittest.TestCase):
         try:
             sports, news = Topic(name="Sports"), Topic(name="US News")
             big = Story(title="Big", topics=[sports, news])
+            wide = Story(title="Wide", topics=[sports, news])
             game = Story(title="Game", topics=[sports, news])
             untagged = Story(title="Old", topics=[sports])
-            db.session.add_all([sports, news, big, game, untagged])
+            db.session.add_all([sports, news, big, wide, game, untagged])
             db.session.flush()
             for i in range(4):
                 db.session.add(Article(title=f"Big {i}", url=f"https://x.example/big{i}", story=big,
+                                       topics=[sports] if i == 0 else [news]))
+            for i in range(8):
+                db.session.add(Article(title=f"Wide {i}", url=f"https://x.example/wide{i}", story=wide,
                                        topics=[sports] if i == 0 else [news]))
             db.session.add(Article(title="Game 1", url="https://x.example/g1", story=game, topics=[sports, news]))
             db.session.add(Article(title="Game 2", url="https://x.example/g2", story=game, topics=[news]))
             db.session.add(Article(title="Old 1", url="https://x.example/o1", story=untagged))
             db.session.flush()
             names = {s.title for s in Story.query.filter(in_section(sports))}
-            self.assertEqual(names, {"Game", "Old"})
-            self.assertEqual({s.title for s in Story.query.filter(in_section(news.id))}, {"Big", "Game"})
+            self.assertEqual(names, {"Big", "Game", "Old"})
+            self.assertEqual({s.title for s in Story.query.filter(in_section(news.id))}, {"Big", "Wide", "Game"})
         finally:
             db.session.rollback()
+
+    def test_section_share_matches_the_story_topic_rule(self):
+        from aggregator.sections import SHARE_DIVISOR
+        from news_fetcher.fetch_and_store_articles.story_topics import STORY_TOPIC_MIN_SHARE
+        self.assertEqual(1 / SHARE_DIVISOR, STORY_TOPIC_MIN_SHARE)
 
     def test_bad_parameters_are_rejected(self):
         token = self._pair()
