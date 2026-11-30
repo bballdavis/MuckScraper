@@ -59,7 +59,7 @@ class _EmbeddingStore:
         self.article_ids = np.zeros(0, dtype=np.int64)   # 0 = not stored yet
         self.story_ids = np.zeros(0, dtype=np.int64)
         self.max_id = 0
-        self.last_full = 0.0
+        self.last_full = float("-inf")
 
     def _grow(self, need):
         cap = self.vecs.shape[0]

@@ -81,7 +81,7 @@ class RecentPoolDbTests(unittest.TestCase):
         db.session.commit()
         story, _ = self.load().best_embedding_match(_vec(3))
         self.assertEqual(story.id, 2)
-        self.recent_pool._store.last_full = 0.0
+        self.recent_pool._store.last_full = float("-inf")
         story, _ = self.load().best_embedding_match(_vec(3))
         self.assertEqual(story.id, 1)
 
