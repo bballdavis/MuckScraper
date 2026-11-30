@@ -8,17 +8,23 @@ section by `Story.topics` alone therefore filled Sports, Sci/Tech and Other
 with the same big stories Headlines leads with, newest first, and the
 section looked like Headlines.
 
-A story belongs in a section when at least a third of its articles carry the
-topic themselves. A story whose articles carry no topics at all (older rows,
-or ones from before articles were tagged) falls back to the story's own
-topics, as before.
+A story belongs in a section when at least a quarter of its classified
+articles carry the topic themselves: the same rule that sets a story's topics
+as articles join it (news_fetcher/fetch_and_store_articles/story_topics.py,
+STORY_TOPIC_MIN_SHARE). This read-time check stays as a safety net for stories
+whose topics were never recomputed (see refresh_story_topics.py), and it no
+longer disagrees with that rule. It used to want a third, which dropped
+stories sitting between a quarter and a third. A story whose articles carry
+no topics at all (older rows, or ones from before articles were tagged) falls
+back to the story's own topics, as before.
 """
 from sqlalchemy import and_, func, or_, select
 
 from aggregator.models import Article, Story, Topic, article_topics
 
-# The share of a story's articles that must carry the topic, as 1/N.
-SHARE_DIVISOR = 3
+# The share of a story's classified articles that must carry the topic, as
+# 1/N. Must equal STORY_TOPIC_MIN_SHARE in story_topics.py (a test checks).
+SHARE_DIVISOR = 4
 
 
 def in_section(topic):
@@ -29,14 +35,13 @@ def in_section(topic):
               .join(Article, Article.id == article_topics.c.article_id)
               .where(Article.story_id == Story.id, article_topics.c.topic_id == topic_id)
               .correlate(Story).scalar_subquery())
-    total = (select(func.count(Article.id)).where(Article.story_id == Story.id)
-             .correlate(Story).scalar_subquery())
-    any_tagged = (select(article_topics.c.article_id)
+    # Articles with any topic at all: the denominator story_topic_choice uses.
+    classified = (select(func.count(func.distinct(article_topics.c.article_id)))
                   .join(Article, Article.id == article_topics.c.article_id)
                   .where(Article.story_id == Story.id)
-                  .correlate(Story).exists())
+                  .correlate(Story).scalar_subquery())
     return and_(Story.topics.any(Topic.id == topic_id),
-                or_(tagged * SHARE_DIVISOR >= total, ~any_tagged))
+                or_(tagged * SHARE_DIVISOR >= classified, classified == 0))
 
 
 # Reader-facing section names (Settings › Sections), cached briefly: every

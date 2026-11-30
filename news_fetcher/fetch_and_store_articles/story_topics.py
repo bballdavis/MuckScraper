@@ -53,11 +53,40 @@ def story_topic_choice(article_topic_lists):
 def refresh_story_topics(story):
     """Set `story.topics` from its articles' own topics. Keeps the current
     topics when no article has any (e.g. older rows), so it never empties a
-    story's topic list."""
+    story's topic list. Returns whether the story's topics changed."""
     if story is None:
-        return
+        return False
     chosen = story_topic_choice([article.topics for article in story.articles])
     if not chosen:
-        return
+        return False
     if set(chosen) != set(story.topics):
         story.topics = chosen
+        return True
+    return False
+
+
+def refresh_recent_story_topics(days=60, batch_size=200, dry_run=False):
+    """Recompute the topics of stories created in the last `days` days (all
+    stories when `days` is None). refresh_story_topics() only runs as articles
+    join or leave a story, so a story that snowballed topics before 2026-11-17
+    keeps them until this runs. Returns (stories looked at, stories changed);
+    with `dry_run` nothing is saved."""
+    from datetime import datetime, timedelta
+    from aggregator import db
+    from aggregator.models import Story
+
+    query = db.session.query(Story.id).order_by(Story.id)
+    if days is not None:
+        query = query.filter(Story.created_at >= datetime.utcnow() - timedelta(days=days))
+    story_ids = [story_id for (story_id,) in query]
+    looked_at = changed = 0
+    for start in range(0, len(story_ids), batch_size):
+        for story in Story.query.filter(Story.id.in_(story_ids[start:start + batch_size])):
+            looked_at += 1
+            if refresh_story_topics(story):
+                changed += 1
+        if dry_run:
+            db.session.rollback()
+        else:
+            db.session.commit()
+    return looked_at, changed

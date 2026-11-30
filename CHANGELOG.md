@@ -7,6 +7,10 @@ All notable changes to MuckScraper are documented here.
 ## [Unreleased]
 
 ### Added
+- **Catch up story topics.** `python -m news_fetcher.refresh_story_topics`
+  recomputes the topics of recent stories from their articles (`--dry-run` to
+  count first, `--days N`, `--all`). Stories that piled up topics before
+  2026-11-17 kept them until an article joined; this clears them in one go.
 - **App-neutral pairing.** The pairing QR code on Settings › API now holds an
   ordinary link, `https://<site>/pair?code=…&server=…`, instead of one on a
   single app's scheme. A phone with an app registered for the site's links
@@ -275,6 +279,10 @@ All notable changes to MuckScraper are documented here.
   environment.
 
 ### Changed
+- **Section pages use the same quarter rule as story topics.** A story is in a
+  section when at least a quarter of its classified articles carry the topic
+  (it was a third, which dropped stories between the two). `aggregator/sections.py`
+  now counts only articles that have a topic, as `story_topics.py` does.
 - **Mobile API: Trending, Latest and Controversial for each section.**
   `GET /api/v1/headlines` takes `topic=`, giving that section's own stories
   in the three views, with counts and `hidden_read` for the section (the
