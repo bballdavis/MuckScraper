@@ -170,43 +170,79 @@ def normalize_url(url):
         return url
 
 
+_TAG_TEXT = re.compile(r"<[^>]+>")
+_SPACES = re.compile(r"\s+")
+# outlet id -> (loaded at, [text of its last articles, newest first])
+_OUTLET_TEXTS = {}
+_OUTLET_TEXTS_LOCK = threading.Lock()
+OUTLET_TEXTS_TTL_SECONDS = 600
+OUTLET_TEXTS_KEPT = 10
+
+
+def _strip_to_text(html, max_chars=2000):
+    text = _SPACES.sub(" ", _TAG_TEXT.sub(" ", html)).strip()
+    return text[:max_chars]
+
+
+def _recent_outlet_texts(outlet_id):
+    """The first 2,000 characters of text of the outlet's last
+    OUTLET_TEXTS_KEPT articles with content, newest first. Read once per
+    outlet and then kept (ingestion adds what it stores), instead of loading
+    ten whole article bodies for every new article."""
+    now = datetime.utcnow()
+    with _OUTLET_TEXTS_LOCK:
+        cached = _OUTLET_TEXTS.get(outlet_id)
+        if cached and (now - cached[0]).total_seconds() < OUTLET_TEXTS_TTL_SECONDS:
+            return list(cached[1])
+    rows = (db.session.query(Article.content)
+            .filter(Article.outlet_id == outlet_id, Article.content != None, Article.content != "")  # noqa: E711
+            .order_by(Article.id.desc()).limit(OUTLET_TEXTS_KEPT).all())
+    texts = [_strip_to_text(content) for (content,) in rows if content]
+    with _OUTLET_TEXTS_LOCK:
+        _OUTLET_TEXTS[outlet_id] = (now, texts)
+    return list(texts)
+
+
+def note_outlet_article(outlet_id, content):
+    """An article was stored for `outlet_id`: it is among that outlet's
+    latest from now on."""
+    if not outlet_id or not content:
+        return
+    with _OUTLET_TEXTS_LOCK:
+        cached = _OUTLET_TEXTS.get(outlet_id)
+        if cached:
+            _OUTLET_TEXTS[outlet_id] = (cached[0], ([_strip_to_text(content)] + cached[1])[:OUTLET_TEXTS_KEPT])
+
+
 def detect_duplicate_outlet_content(content, outlet_id, exclude_article_id=None):
     """
     Check if scraped content is near-identical to other articles from the same outlet.
     This catches login/error pages that return the same HTML for every blocked request.
     Returns (is_duplicate: bool, reason: str or None).
+
+    Ingestion reads the outlet's recent texts from a small cache; the audit
+    (which passes `exclude_article_id` and has just edited articles) reads
+    the database.
     """
     if not content or not outlet_id:
         return False, None
 
-    from news_fetcher.scraper import sanitize_html
-    import re
-
-    def strip_to_text(html, max_chars=2000):
-        text = re.sub(r'<[^>]+>', ' ', html)
-        text = re.sub(r'\s+', ' ', text).strip()
-        return text[:max_chars]
-
-    clean_new = strip_to_text(content)
+    clean_new = _strip_to_text(content)
     if len(clean_new) < 100:
         return False, None
 
     from difflib import SequenceMatcher
 
-    recent = Article.query.filter(
-        Article.outlet_id == outlet_id,
-        Article.content != None,
-        Article.content != "",
-    )
     if exclude_article_id:
-        recent = recent.filter(Article.id != exclude_article_id)
-    recent = recent.order_by(Article.id.desc()).limit(10).all()
+        recent = (Article.query.filter(
+            Article.outlet_id == outlet_id, Article.content != None, Article.content != "",  # noqa: E711
+            Article.id != exclude_article_id).order_by(Article.id.desc()).limit(OUTLET_TEXTS_KEPT).all())
+        texts = [_strip_to_text(a.content) for a in recent if a.content]
+    else:
+        texts = _recent_outlet_texts(outlet_id)
 
     match_count = 0
-    for article in recent:
-        if not article.content:
-            continue
-        clean_existing = strip_to_text(article.content)
+    for clean_existing in texts:
         if len(clean_existing) < 100:
             continue
         ratio = SequenceMatcher(None, clean_new, clean_existing).ratio()
@@ -544,27 +580,25 @@ def store_articles(articles_data, topic_name, provider=None):
     return metrics
 
 
+def load_recent_stories():
+    """The pool grouping matches against: stories from the last
+    GROUPING_LOOKBACK_DAYS days (news_fetcher/recent_pool.py)."""
+    from news_fetcher.recent_pool import RecentStories
+    return RecentStories.load(db, Story, GROUPING_LOOKBACK_DAYS)
+
+
 def _store_prepared(candidates, metrics, stories_touched, outlet_names):
     """Group and write prepared articles; the caller holds STORE_LOCK."""
-    # Pre-fetch recent stories once for the whole batch. This is the hottest
-    # fetch path: every new article compares against this pool, so keep the
-    # lookback configurable while we diagnose runtime trends. Loaded under
-    # the lock, so it includes what other batches stored a moment ago.
-    # No selectinload(Story.articles) here on purpose: the pgvector query in
-    # find_matching_story_with_metadata() does the real embedding-match work
-    # in SQL and never touches the ORM relationship, so eager-loading every
-    # recent story's articles up front (~40s/run at ~3,440 stories) paid for
-    # a collection almost nothing in the batch actually reads. What does read
-    # story.articles -- the title_overlap_review/embedding_review snippet
-    # lookups (a handful of candidates per call) and this loop's own
-    # story.articles.append() below -- now lazy-loads per story touched,
-    # which is bounded by batch size rather than the whole lookback pool.
-    cutoff = datetime.utcnow() - timedelta(days=GROUPING_LOOKBACK_DAYS)
-    recent_stories = (
-        Story.query
-        .filter(Story.created_at >= cutoff)
-        .all()
-    )
+    # The pool of recent stories, once for the whole batch: what every new
+    # article is compared against, so the lookback is configurable. Loaded
+    # under the lock, so it includes what other batches stored a moment ago.
+    # It holds (id, title, headline) rows and an in-process embedding matrix,
+    # not Story objects: a batch used to hydrate every story of the week,
+    # summaries and deep reports included, and ask Postgres for the nearest
+    # vector among all their articles for every new article
+    # (news_fetcher/recent_pool.py). Stories matching needs (a handful per
+    # article) are fetched by id; story.articles lazy-loads per story touched.
+    recent_stories = load_recent_stories()
     logger.info(
         "  [Grouper] Loaded %s recent stories from the last %s day(s) for matching",
         len(recent_stories),
@@ -714,6 +748,8 @@ def _store_prepared(candidates, metrics, stories_touched, outlet_names):
         # story.articles exactly once and the >= 2 guard below is honest.
         story.articles.append(new_article)
         db.session.add(new_article)
+        recent_stories.note_article(story, article_embedding)
+        note_outlet_article(outlet.id, final_content)
 
         # The article keeps its own topics; it no longer inherits the
         # story's whole list (that snowballed big stories into every topic).
@@ -742,3 +778,4 @@ def _store_prepared(candidates, metrics, stories_touched, outlet_names):
         metrics["bias_sources"][bias_source] = metrics["bias_sources"].get(bias_source, 0) + 1
 
     db.session.commit()
+    recent_stories.finish()
