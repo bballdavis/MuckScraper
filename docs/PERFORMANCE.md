@@ -18,11 +18,12 @@ same scraped text, image and byline).
 
 | Where | Before | After |
 | --- | --- | --- |
-| Matching one new article to a story (title scan and nearest embedding) | 188 ms | 4.5 ms |
+| Matching one new article to a story (title scan and nearest embedding) | 178 ms | 2.2 ms |
 | Loading the recent-story pool, per feed batch (about 100 per run) | 129 ms and every story's summary and deep report | 89 ms, ids and titles only |
-| Breaking: mark and cluster 3,900 entries (every 5 minutes) | 7.7 s | 0.5 s |
-| Scraping one page (mix of readable, JSON-LD-only and unreadable pages) | 65 ms CPU, 75 downloads for 60 pages | 34 ms CPU, 60 downloads |
-| Duplicate-outlet check per new article | 9.5 ms plus ten article bodies read | 4.5 ms |
+| Breaking: mark and cluster 3,900 entries (every 5 minutes) | 7.0 s | 0.6 s |
+| Scraping one page (mix of readable, JSON-LD-only and unreadable pages) | 64 ms CPU, 75 downloads for 60 pages | 35 ms CPU, 60 downloads |
+| Copy check, a repeat run with no new articles (4,300 multi-outlet stories) | 22 s CPU | 0.06 s |
+| Duplicate-outlet check per new article | 9.1 ms plus ten article bodies read | 4.7 ms |
 
 **Grouping.** For each new article the old code tokenised every story title in
 the week's pool (`normalize_title_tokens`, an 8,192-entry cache). That is two

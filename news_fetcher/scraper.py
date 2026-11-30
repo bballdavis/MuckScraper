@@ -969,7 +969,10 @@ def scrape_article(url, fallback_content=None, force=False):
     NYT_API_KEY is set. The API text is used only when it is longer than what
     the publisher pass found.
     """
-    result = _scrape_publisher(url, fallback_content=fallback_content, force=force)
+    try:
+        result = _scrape_publisher(url, fallback_content=fallback_content, force=force)
+    finally:
+        _parsed.entry = None  # a parsed page is tens of MB; don't hold the last one per thread
     if result.status in (SCRAPE_STATUS_SUCCESS, SCRAPE_STATUS_SKIPPED) or not nyt_api.is_nyt_url(url):
         return result
 

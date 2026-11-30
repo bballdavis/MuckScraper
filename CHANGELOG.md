@@ -282,9 +282,9 @@ All notable changes to MuckScraper are documented here.
 - **Much less CPU in the scheduler.** A pipeline run's grouping, scraping
   and the Breaking poll did a lot of repeated work, all on the scheduler's one
   Python core (details and measurements in docs/PERFORMANCE.md). On a
-  6,000-story test set: matching an article to a story went from about 190 ms
-  to 4 ms with the same decisions, a Breaking mark from 7.7 s to 0.5 s, and a
-  scraped page from 65 ms to 34 ms of CPU with the same extracted text. What
+  6,000-story test set: matching an article to a story went from about 180 ms
+  to 2 ms with the same decisions, a Breaking mark from 7 s to 0.6 s, and a
+  scraped page from 64 ms to 35 ms of CPU with the same extracted text. What
   changed:
   - Grouping matches against an in-memory pool of the week's stories
     (`news_fetcher/recent_pool.py`): titles are tokenised once and looked up
