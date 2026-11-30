@@ -279,6 +279,31 @@ All notable changes to MuckScraper are documented here.
   environment.
 
 ### Changed
+- **Much less CPU in the scheduler.** A pipeline run's grouping, scraping
+  and the Breaking poll did a lot of repeated work, all on the scheduler's one
+  Python core (details and measurements in docs/PERFORMANCE.md). On a
+  6,000-story test set: matching an article to a story went from about 190 ms
+  to 4 ms with the same decisions, a Breaking mark from 7.7 s to 0.5 s, and a
+  scraped page from 65 ms to 34 ms of CPU with the same extracted text. What
+  changed:
+  - Grouping matches against an in-memory pool of the week's stories
+    (`news_fetcher/recent_pool.py`): titles are tokenised once and looked up
+    by word, and article embeddings are one matrix in the scheduler, not a
+    Postgres vector scan per article. Each feed batch no longer loads every
+    story of the week with its summaries.
+  - The Breaking poll clusters headlines in time order against the last 90
+    minutes of events, skips junk checks it has already made, reuses
+    connections and skips feeds whose body has not changed since the last read.
+  - Each scraped page is parsed once (lxml), and a page readability could not
+    read is no longer downloaded and read a second time. HTML is sanitised
+    with `nh3` (Rust) instead of `bleach`, which also speeds up every article
+    page the web app renders. `nh3` is a new dependency; `bleach` stays for
+    the feed export and as a fallback.
+  - The scrape retry cache lives in memory and is saved every few seconds,
+    not rewritten whole after every scrape.
+  - The duplicate-outlet check keeps each outlet's recent texts instead of
+    loading ten article bodies per new article, and the copy check skips
+    stories with no new article since their last check.
 - **Section pages use the same quarter rule as story topics.** A story is in a
   section when at least a quarter of its classified articles carry the topic
   (it was a third, which dropped stories between the two). `aggregator/sections.py`
