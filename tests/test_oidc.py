@@ -793,7 +793,7 @@ def test_matching_claim_by_custom_claim_and_username(app, flow):
         db.session.commit()
     configure(app, match_claim="nickname")
     _, start, finish = flow
-    assert finish(start(), nickname="PHILIP", email="p@example.com")[0].status_code == 302
+    assert finish(start(), nickname="READER", email="p@example.com")[0].status_code == 302
     with app.app_context():
         assert OIDCIdentity.query.one().user.username == "reader"
 
