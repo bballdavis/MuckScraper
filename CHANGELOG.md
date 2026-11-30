@@ -6,6 +6,22 @@ All notable changes to MuckScraper are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Pinned Sources in the menu, and a tidier Sources page.** The menu group is
+  now "Pinned Sources" with an add button beside the title, in place of the
+  "Find a source…" row. The Search and Fetch Articles rows are gone from the
+  menu: search is the top bar's box (it ends in "Open full search"), and Fetch
+  articles is under Settings › Pipeline. On the Sources page the pin is an
+  icon-only button at the left of each row (an unpin icon for pinned ones), and
+  the search is one box that filters as you type, with no Search button.
+  Pinning and unpinning no longer reload the page.
+- **Logos.** An icon that is blank (a 1px or fully transparent placeholder,
+  such as the one thehill.com serves at /apple-touch-icon.png) is no longer
+  taken for the outlet's logo; the next candidate is used, and logos stored
+  before are checked and re-looked-up if blank. A logo that is pale on a
+  transparent background is drawn on a dark tile instead of vanishing on the
+  white one (`outlets.logo_tone`, new migration).
+
 ### Added
 - **Catch up story topics.** `python -m news_fetcher.refresh_story_topics`
   recomputes the topics of recent stories from their articles (`--dry-run` to

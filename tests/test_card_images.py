@@ -157,6 +157,81 @@ def _article(outlet, image=None, date=datetime(2026, 10, 22), roundup=False, tit
     return SimpleNamespace(outlet=outlet, image_url=image, date=date, is_roundup=roundup, title=title)
 
 
+def _png(color, size=(64, 64), mark=None):
+    """A PNG: `color` (RGBA) everywhere, with a `mark` (RGBA) square in the middle."""
+    import io
+    from PIL import Image
+    image = Image.new("RGBA", size, color)
+    if mark:
+        for x in range(20, 44):
+            for y in range(20, 44):
+                image.putpixel((x, y), mark)
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+class LogoPixelTests(unittest.TestCase):
+    def test_blank_images_are_blank(self):
+        self.assertEqual(outlet_logos.analyze_logo(_png((0, 0, 0, 0))), "blank")          # fully transparent
+        self.assertEqual(outlet_logos.analyze_logo(_png((255, 255, 255, 255))), "blank")  # flat white
+        self.assertEqual(outlet_logos.analyze_logo(_png((0, 0, 0, 0), size=(1, 1))), "blank")
+        self.assertEqual(outlet_logos.analyze_logo(_png((9, 9, 9, 255), size=(1, 1))), "blank")  # a tracking pixel
+
+    def test_pale_marks_on_transparent_are_light(self):
+        self.assertEqual(outlet_logos.analyze_logo(_png((0, 0, 0, 0), mark=(255, 255, 255, 255))), "light")
+
+    def test_everything_a_white_tile_shows_is_dark(self):
+        self.assertEqual(outlet_logos.analyze_logo(_png((0, 0, 0, 0), mark=(20, 30, 90, 255))), "dark")
+        self.assertEqual(outlet_logos.analyze_logo(_png((20, 30, 90, 255))), "dark")  # opaque square
+        # A white logo on a white background with a dark mark is a normal logo.
+        self.assertEqual(outlet_logos.analyze_logo(_png((255, 255, 255, 255), mark=(0, 0, 0, 255))), "dark")
+        # Pale mark on an opaque dark background brings its own contrast.
+        self.assertEqual(outlet_logos.analyze_logo(_png((10, 10, 40, 255), mark=(255, 255, 255, 255))), "dark")
+
+    def test_unreadable_bytes_give_no_verdict(self):
+        self.assertIsNone(outlet_logos.analyze_logo(b"not an image"))
+
+
+class LogoResolveTests(unittest.TestCase):
+    """A site's blank placeholder is skipped (thehill.com serves a 1px
+    transparent /apple-touch-icon.png) and the tone comes with the URL."""
+
+    @staticmethod
+    def _image(body):
+        return SimpleNamespace(status_code=200, headers={"Content-Type": "image/png"}, close=lambda: None,
+                               iter_content=lambda size: iter([body]))
+
+    def _session(self, images):
+        def get(url, **kwargs):
+            if url == "https://thehill.example/":
+                return SimpleNamespace(status_code=403, url=url, text="", headers={}, close=lambda: None)
+            if url in images:
+                return self._image(images[url])
+            return SimpleNamespace(status_code=404, headers={}, close=lambda: None)
+        return SimpleNamespace(get=get)
+
+    def test_blank_placeholder_is_skipped_for_the_next_candidate(self):
+        session = self._session({
+            "https://thehill.example/apple-touch-icon.png": _png((0, 0, 0, 0), size=(1, 1)),
+            "https://thehill.example/favicon.ico": _png((0, 0, 0, 0), mark=(20, 30, 90, 255)),
+        })
+        self.assertEqual(outlet_logos.resolve_logo_with_tone("https://thehill.example/", session=session),
+                         ("https://thehill.example/favicon.ico", "dark"))
+        self.assertEqual(outlet_logos.resolve_logo("https://thehill.example/", session=session),
+                         "https://thehill.example/favicon.ico")
+
+    def test_only_blank_icons_means_no_logo(self):
+        session = self._session({"https://thehill.example/apple-touch-icon.png": _png((0, 0, 0, 0))})
+        self.assertEqual(outlet_logos.resolve_logo_with_tone("https://thehill.example/", session=session), (None, None))
+
+    def test_a_pale_logo_comes_back_light(self):
+        session = self._session({
+            "https://thehill.example/apple-touch-icon.png": _png((0, 0, 0, 0), mark=(250, 250, 250, 255))})
+        self.assertEqual(outlet_logos.resolve_logo_with_tone("https://thehill.example/", session=session),
+                         ("https://thehill.example/apple-touch-icon.png", "light"))
+
+
 class SerializerTests(unittest.TestCase):
     def test_outlet_has_logo_url(self):
         from aggregator.api import serializers as ser

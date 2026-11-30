@@ -14,12 +14,17 @@ passes here fill the gaps behind that chain, and both run on every fetch run:
   the msapplication tile, the JSON-LD publisher logo, then the small icons and
   well-known paths, then Google's favicon service) and stores the URL on the
   outlet, so the web cards and /api/v1 serve the same one. SVG is skipped: the
-  iOS app's image views can't draw it.
+  iOS app's image views can't draw it. Each candidate's pixels are checked
+  (`analyze_logo`): a blank image is passed over, as a site's blank
+  placeholder at /apple-touch-icon.png used to be taken for the logo, and a
+  logo that is pale on a transparent background is marked `light`, so the web
+  draws it on a dark tile instead of losing it on a white one.
 """
 
 import json
 import logging
 import re
+from io import BytesIO
 from datetime import datetime, timedelta
 from urllib.parse import urljoin, urlparse
 
@@ -39,6 +44,13 @@ MANIFEST_MIN_ICON_SIZE = 144
 IMAGE_RETRY_DAYS = 3
 IMAGE_RETRIES_PER_RUN = 40
 TIMEOUT = 8
+# Logos are small; a larger body is not read for its pixels.
+MAX_LOGO_BYTES = 1_000_000
+# An image thinner than this is a tracking pixel, not a logo.
+MIN_LOGO_SIDE = 8
+# Mean brightness (0-255) of a transparent logo's visible pixels above which it
+# would vanish on a white tile.
+LIGHT_LOGO_LUMINANCE = 190
 
 _ORG_TYPES = {"Organization", "NewsMediaOrganization", "Corporation", "WebSite"}
 # Tried when the home page names no icon, or can't be read (bot walls, 403s).
@@ -177,16 +189,73 @@ def logo_candidates(html, page_url, manifest_icons=()):
     return out
 
 
-def _is_image(url, session):
+def analyze_logo(data):
+    """What a logo's pixels say: "blank" (nothing to see, or a 1px tracker),
+    "light" (pale marks on a transparent background, lost on white), "dark"
+    (everything else, which a white tile shows fine), or None when the bytes
+    are not an image Pillow can read."""
+    try:
+        from PIL import Image
+        image = Image.open(BytesIO(data))
+        image.load()
+        width, height = image.size
+        rgba = image.convert("RGBA")
+    except Exception:
+        return None
+    if min(width, height) < MIN_LOGO_SIDE:
+        return "blank"
+    rgba.thumbnail((48, 48))
+    raw = rgba.tobytes()
+    pixels = [raw[i:i + 4] for i in range(0, len(raw), 4)]
+    ink = [(r, g, b) for r, g, b, a in pixels if a >= 64]
+    if len(ink) < 0.02 * len(pixels):
+        return "blank"
+    lums = [0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in ink]
+    mean = sum(lums) / len(lums)
+    if 1 - len(ink) / len(pixels) < 0.1:
+        # Opaque: the image brings its own background. Only a flat near-white
+        # square shows nothing.
+        return "blank" if mean >= 245 and max(lums) - min(lums) <= 12 else "dark"
+    return "light" if mean >= LIGHT_LOGO_LUMINANCE else "dark"
+
+
+def _read_body(response):
+    """A response's bytes up to MAX_LOGO_BYTES, or b"" when it is longer or
+    can't be read."""
+    chunks = getattr(response, "iter_content", None)
+    if chunks is None:
+        return b""
+    data = b""
+    try:
+        for chunk in chunks(65536):
+            data += chunk
+            if len(data) > MAX_LOGO_BYTES:
+                return b""
+    except requests.RequestException:
+        return b""
+    return data
+
+
+def _probe_logo(url, session):
+    """("ok", tone), ("blank", None) or ("missing", None) for an icon URL.
+    tone is analyze_logo's answer, None when the body wasn't read."""
     try:
         response = session.get(url, headers=_headers(), timeout=TIMEOUT, stream=True, allow_redirects=True)
-        try:
-            kind = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            return response.status_code == 200 and kind.startswith("image/") and "svg" not in kind
-        finally:
-            response.close()
     except requests.RequestException:
-        return False
+        return "missing", None
+    try:
+        kind = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not (response.status_code == 200 and kind.startswith("image/") and "svg" not in kind):
+            return "missing", None
+        data = _read_body(response)
+        tone = analyze_logo(data) if data else None
+        return ("blank", None) if tone == "blank" else ("ok", tone)
+    finally:
+        response.close()
+
+
+def _is_image(url, session):
+    return _probe_logo(url, session)[0] == "ok"
 
 
 def _headers():
@@ -202,12 +271,13 @@ def _manifest_text(url, session):
         return ""
 
 
-def resolve_logo(site_url, session=None):
-    """The first icon of `site_url`'s home page that really is an image."""
+def resolve_logo_with_tone(site_url, session=None):
+    """(url, tone) of the first icon of `site_url`'s home page that really is
+    an image with something in it, or (None, None)."""
     session = session or requests
     root = site_root(site_url)
     if not root:
-        return None
+        return None, None
     html, page_url = "", root
     try:
         response = session.get(root, headers=_headers(), timeout=TIMEOUT)
@@ -218,9 +288,17 @@ def resolve_logo(site_url, session=None):
     manifest = manifest_url(html, page_url)
     icons = _manifest_icons(_manifest_text(manifest, session), manifest) if manifest else []
     for candidate in logo_candidates(html, page_url, icons) + [favicon_service_url(root)]:
-        if _is_image(candidate, session):
-            return candidate
-    return None
+        state, tone = _probe_logo(candidate, session)
+        if state == "ok":
+            return candidate, tone
+        if state == "blank":
+            logger.info("  [Logos] Skipping blank icon %s", candidate)
+    return None, None
+
+
+def resolve_logo(site_url, session=None):
+    """The first icon of `site_url`'s home page that really is an image."""
+    return resolve_logo_with_tone(site_url, session)[0]
 
 
 def favicon_service_url(site_url):
@@ -257,8 +335,9 @@ def outlets_due(now=None):
     )
 
 
-def refresh_outlet_logos(now=None, session=None, resolve=resolve_logo):
-    """Look up the logo of each outlet that is due. One lookup per domain."""
+def refresh_outlet_logos(now=None, session=None, resolve=resolve_logo_with_tone):
+    """Look up the logo of each outlet that is due. One lookup per domain.
+    `resolve` returns (url, tone); a bare url (or None) is accepted too."""
     from aggregator import db
     now = now or datetime.utcnow()
     stats = {"checked": 0, "found": 0, "missing": 0}
@@ -267,15 +346,48 @@ def refresh_outlet_logos(now=None, session=None, resolve=resolve_logo):
         site = _outlet_site(outlet)
         domain = urlparse(site).netloc.lower().removeprefix("www.") if site else None
         if domain and domain not in by_domain:
-            by_domain[domain] = resolve(site, session=session)
+            found = resolve(site, session=session)
+            by_domain[domain] = found if isinstance(found, tuple) else (found, None)
+        url, tone = by_domain.get(domain) or (None, None) if domain else (None, None)
         # A failed recheck keeps the logo already found; the cards fall back
         # to the placeholder if it ever stops loading.
-        outlet.logo_url = (by_domain.get(domain) if domain else None) or outlet.logo_url
+        if url:
+            outlet.logo_url, outlet.logo_tone = url, tone
         outlet.logo_checked_at = now
         stats["checked"] += 1
         stats["found" if outlet.logo_url else "missing"] += 1
     db.session.commit()
     logger.info("  [Logos] %s outlets checked, %s logos found", stats["checked"], stats["found"])
+    return stats
+
+
+def backfill_logo_tones(session=None, limit=LOGOS_PER_RUN):
+    """Look at the logos stored before tones existed: one probe per distinct
+    URL, `limit` outlets a run. A blank one is dropped and the outlet queued
+    for a fresh lookup (which skips blanks), so a site's placeholder stops
+    showing as an empty tile."""
+    from aggregator import db
+    from aggregator.models import Outlet
+    session = session or requests
+    stats = {"checked": 0, "blank": 0}
+    seen = {}
+    rows = (Outlet.query.filter(Outlet.logo_url.isnot(None), Outlet.logo_url != "", Outlet.logo_tone.is_(None))
+            .order_by(Outlet.id).limit(limit).all())
+    for outlet in rows:
+        if outlet.logo_url not in seen:
+            seen[outlet.logo_url] = _probe_logo(outlet.logo_url, session)
+        state, tone = seen[outlet.logo_url]
+        stats["checked"] += 1
+        if state == "blank":
+            outlet.logo_url, outlet.logo_tone, outlet.logo_checked_at = None, None, None
+            stats["blank"] += 1
+        else:
+            # An unreadable or missing logo is left as "dark" so it isn't
+            # probed every run; the monthly recheck sets the real tone.
+            outlet.logo_tone = tone or "dark"
+    db.session.commit()
+    if rows:
+        logger.info("  [Logos] %s stored logos checked, %s blank", stats["checked"], stats["blank"])
     return stats
 
 
@@ -323,4 +435,6 @@ def retry_missing_images(now=None, fetch=None):
 
 def refresh_card_images():
     """The scheduler's step: article images first, then outlet logos."""
-    return {"article_images": retry_missing_images(), "outlet_logos": refresh_outlet_logos()}
+    images = retry_missing_images()
+    backfill_logo_tones()
+    return {"article_images": images, "outlet_logos": refresh_outlet_logos()}

@@ -94,6 +94,10 @@ class Outlet(db.Model):
     # by news_fetcher/outlet_logos.py (2026-10-22).
     logo_url = db.Column(db.String, nullable=True)
     logo_checked_at = db.Column(db.DateTime, nullable=True)
+    # "light" when the logo is pale on a transparent background, so the web's
+    # white logo tiles draw it on a dark one; else "dark" (the usual case).
+    # None until outlet_logos has looked at the image (2026-11-30).
+    logo_tone = db.Column(db.String(8), nullable=True)
     # ISO country code (empty = US) and "public"/"state" funding, set by
     # apply_outlet_origins() from aggregator/outlet_origins.py (2026-10-23).
     country = db.Column(db.String(2), nullable=True)

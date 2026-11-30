@@ -258,9 +258,82 @@ class WebPinnedSourcesTests(unittest.TestCase):
     def test_sidebar_offers_source_discovery_before_anything_is_pinned(self):
         html = self._page().data
         self.assertNotIn(b'class="nav-link nav-source', html)
-        self.assertIn(b">Sources<", html)
+        self.assertIn(b">Pinned Sources<", html)
+        self.assertIn(b'aria-label="Add a pinned source"', html)
         self.assertIn(b'href="/sources"', html)
-        self.assertIn("Find a source…".encode(), html)
+        self.assertNotIn("Find a source…".encode(), html)
+
+    def test_sidebar_has_no_search_or_fetch_rows(self):
+        # Search is the top bar's box and Fetch lives in Settings.
+        html = self._page().data.decode()
+        self.assertNotIn(">Search</span>", html)
+        self.assertNotIn(">Fetch Articles</span>", html)
+        self.assertIn("Recently Read", html)
+
+    def test_settings_links_to_fetch_articles(self):
+        from aggregator.models import User
+        from aggregator import db
+        admin = User(username="boss", email="b@example.com", role="admin")
+        admin.set_password("password123")
+        db.session.add(admin)
+        db.session.commit()
+        with self.client.session_transaction() as session:
+            session["_user_id"] = str(admin.id)
+        html = self.client.get("/admin/tools").data.decode()
+        self.assertIn('href="/admin/fetch-page"', html)
+
+    def test_source_rows_start_with_an_icon_only_pin_and_search_has_no_button(self):
+        html = self.client.get("/sources").data.decode()
+        self.assertLess(html.index('class="source-pin"'), html.index('class="source-link"'))
+        self.assertIn('aria-label="Pin Plain Gazette to menu"', html)
+        self.assertNotIn(">Pin to menu<", html)
+        self.assertNotIn(">Search</button>", html)
+        self.assertNotIn(">Unpin<", html)
+        self.client.post("/auth/pin-source", data={"outlet_id": self.plain.id, "pinned": "1"})
+        html = self.client.get("/sources").data.decode()
+        self.assertIn('aria-label="Unpin Plain Gazette"', html)
+        self.assertIn('class="source-pin-btn is-pinned"', html)
+
+    def test_a_pale_logo_gets_a_dark_tile_in_the_list_and_the_menu(self):
+        from aggregator import db, pinned_sources
+        self.tribune.logo_tone = "light"
+        db.session.commit()
+        pinned_sources.set_pinned(self.user_id, self.tribune.id, True)
+        self.assertIn("source-logo tone-light", self.client.get("/sources").data.decode())
+        self.assertIn("nav-logo tone-light", self._page().data.decode())
+        self.tribune.logo_tone = "dark"
+        db.session.commit()
+        self.assertNotIn("source-logo tone-light", self.client.get("/sources").data.decode())
+        self.assertNotIn("nav-logo tone-light", self._page().data.decode())
+
+    def test_backfill_drops_blank_stored_logos_and_tones_the_rest(self):
+        from types import SimpleNamespace
+        from aggregator import db
+        from news_fetcher import outlet_logos
+        import io
+        from PIL import Image
+
+        def png(color, size=(64, 64)):
+            out = io.BytesIO()
+            Image.new("RGBA", size, color).save(out, "PNG")
+            return out.getvalue()
+        bodies = {"https://tribune.example/logo.png": png((20, 30, 90, 255)),
+                  "https://hill.example/pixel.png": png((0, 0, 0, 0), size=(1, 1))}
+
+        def get(url, **kwargs):
+            return SimpleNamespace(status_code=200, headers={"Content-Type": "image/png"}, close=lambda: None,
+                                   iter_content=lambda size: iter([bodies[url]]))
+        self.wire.logo_url = "https://hill.example/pixel.png"
+        self.wire.logo_checked_at = datetime.utcnow()
+        db.session.commit()
+        stats = outlet_logos.backfill_logo_tones(session=SimpleNamespace(get=get))
+        self.assertEqual(stats, {"checked": 2, "blank": 1})
+        db.session.refresh(self.tribune)
+        db.session.refresh(self.wire)
+        self.assertEqual(self.tribune.logo_tone, "dark")
+        self.assertIsNone(self.wire.logo_url)
+        self.assertIsNone(self.wire.logo_checked_at)  # due for a fresh lookup
+        self.assertEqual(outlet_logos.backfill_logo_tones(session=SimpleNamespace(get=get)), {"checked": 0, "blank": 0})
 
     def test_source_browser_lists_recent_outlets_and_empty_pin_guidance(self):
         html = self.client.get("/sources").data.decode()
@@ -391,7 +464,7 @@ class WebPinnedSourcesTests(unittest.TestCase):
         self.assertEqual(r.status_code, 302)
         self.assertEqual([o.name for o in pinned_sources.outlets(self.user_id)], ["The Texas Tribune"])
         html = self._page().data.decode()
-        self.assertIn(">Sources<", html)
+        self.assertIn(">Pinned Sources<", html)
         self.assertIn('class="nav-link nav-source', html)
         self.assertIn("https://tribune.example/logo.png", html)
         self.assertIn(f"outlet={self.tribune.id}", html)
