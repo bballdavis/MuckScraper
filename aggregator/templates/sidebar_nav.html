@@ -1,6 +1,6 @@
 {#- Signed-out visitors (PUBLIC_READ_ACCESS) get Headlines, the two story
-    lists, Opinion & Editorials and the topic filters; Search needs an account and Fetch Articles
-    the Scraper role.
+    lists, Opinion & Editorials and the topic filters. Search is the top bar's box
+    and Fetch Articles lives in Settings, so neither has a row here.
     Three groups, so headings and links are easy to tell apart: the story
     lists, Sections, and More. Headings are small muted
     labels that never highlight; every link is a full-width row with a hover
@@ -39,26 +39,29 @@
                     {% endfor %}
                 </div>
 
-                {#- Pinned sources: outlets this reader keeps in the menu,
-                    each with a page of its own stories. A group of its own so an outlet
-                    never reads as a topic. -#}
+                {#- Pinned Sources: outlets this reader keeps in the menu, each with
+                    a page of its own stories. A group of its own so an outlet
+                    never reads as a topic. The add button beside the title opens
+                    the source browser, so the menu needs no "find a source" row. -#}
                 {%- if current_user.is_authenticated %}
                 {%- set pinned_outlets = sidebar_pinned() %}
-                <div class="nav-group">
-                    <h2 class="nav-heading">Sources</h2>
+                <div class="nav-group" id="nav-pinned">
+                    <div class="nav-heading-row">
+                        <h2 class="nav-heading">Pinned Sources</h2>
+                        <a class="nav-add {% if active_nav == 'sources' %}active{% endif %}" href="{{ url_for('reader_sources.index') }}"
+                           aria-label="Add a pinned source" title="Add a pinned source"{% if active_nav == 'sources' %} aria-current="page"{% endif %}>
+                            {{ icon('plus') }}
+                        </a>
+                    </div>
                     {%- for outlet in pinned_outlets %}
                     {%- set is_active = active_outlet_id|default(none) == outlet.id %}
                     <a class="nav-link nav-source {% if is_active %}active{% endif %}" href="{{ url_for('admin.list_articles', outlet=outlet.id, range=active_range|default(none)) }}"{% if is_active %} aria-current="page"{% endif %}>
-                        <span class="nav-logo{{ '' if outlet.logo_url else ' no-logo' }}" aria-hidden="true">
+                        <span class="nav-logo{{ '' if outlet.logo_url else ' no-logo' }}{{ ' tone-light' if outlet.logo_tone == 'light' else '' }}" aria-hidden="true">
                             {%- if outlet.logo_url %}<img src="{{ outlet.logo_url }}" alt="" loading="lazy" onerror="this.parentNode.classList.add('no-logo')">{% endif %}<span>{{ outlet.name[:1] }}</span>
                         </span>
                         <span class="full-text">{{ outlet.name }}</span>
                     </a>
                     {%- endfor %}
-                    <a class="nav-link {% if active_nav == 'sources' %}active{% endif %}" href="{{ url_for('reader_sources.index') }}"{% if active_nav == 'sources' %} aria-current="page"{% endif %}>
-                        {{ icon('search') }}
-                        <span class="full-text">Find a source…</span>
-                    </a>
                 </div>
                 {%- endif %}
 
@@ -73,16 +76,6 @@
                     <a class="nav-link {% if active_nav == 'read' %}active{% endif %}" href="{{ url_for('reading.recently_read') }}"{% if active_nav == 'read' %} aria-current="page"{% endif %}>
                         {{ icon('glasses') }}
                         <span class="full-text">Recently Read</span>
-                    </a>
-                    <a class="nav-link {% if active_nav == 'search' %}active{% endif %}" href="{{ url_for('admin.search_page') }}"{% if active_nav == 'search' %} aria-current="page"{% endif %}>
-                        {{ icon('table') }}
-                        <span class="full-text">Search</span>
-                    </a>
-                    {%- endif %}
-                    {%- if can('scraper') %}
-                    <a class="nav-link {% if active_nav == 'fetch' %}active{% endif %}" href="{{ url_for('admin.fetch_page') }}"{% if active_nav == 'fetch' %} aria-current="page"{% endif %}>
-                        {{ icon('download') }}
-                        <span class="full-text">Fetch Articles</span>
                     </a>
                     {%- endif %}
                     {%- if can('admin') %}

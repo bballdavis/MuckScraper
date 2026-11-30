@@ -6,52 +6,61 @@
 {% block nav %}sources{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/reader_sources.css') }}">
+<script src="{{ url_for('static', filename='js/reader_sources.js') }}" defer></script>
 {% endblock %}
 
+{#- A row: the pin button (icon only) on the left, then the outlet's logo and
+    name, which open its stories. A logo that is light on a transparent
+    background (outlet.logo_tone) sits on a dark tile instead of a white one. -#}
 {% macro source_row(outlet, is_pinned) %}
 <li class="source-row">
+    <form class="source-pin" method="post" action="{{ url_for('auth.pin_source') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="outlet_id" value="{{ outlet.id }}">
+        <input type="hidden" name="pinned" value="{{ '0' if is_pinned else '1' }}">
+        <input type="hidden" name="next" value="{{ current_back() }}">
+        {%- set full = not is_pinned and pinned_count >= pinned_max %}
+        <button type="submit" class="source-pin-btn{{ ' is-pinned' if is_pinned else '' }}"
+                aria-label="{{ 'Unpin ' if is_pinned else 'Pin ' }}{{ outlet.name }}{{ '' if is_pinned else ' to menu' }}"
+                title="{{ 'Unpin' if is_pinned else ('Unpin a source first' if full else 'Pin to menu') }}"
+                {% if full %}disabled aria-describedby="source-limit"{% endif %}>
+            {{ icon('pin-off' if is_pinned else 'pin') }}
+        </button>
+    </form>
     <a class="source-link" href="{{ url_for('admin.list_articles', outlet=outlet.id) }}">
-        <span class="source-logo{{ '' if outlet.logo_url else ' no-logo' }}" aria-hidden="true">
+        <span class="source-logo{{ '' if outlet.logo_url else ' no-logo' }}{{ ' tone-light' if outlet.logo_tone == 'light' else '' }}" aria-hidden="true">
             {% if outlet.logo_url %}<img src="{{ outlet.logo_url }}" alt="" loading="lazy" onerror="this.parentNode.classList.add('no-logo')">{% endif %}
             <span>{{ outlet.name[:1] }}</span>
         </span>
         <span class="source-name">{{ outlet.name }}</span>
         {{ icon('chevron-right') }}
     </a>
-    <form method="post" action="{{ url_for('auth.pin_source') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="outlet_id" value="{{ outlet.id }}">
-        <input type="hidden" name="pinned" value="{{ '0' if is_pinned else '1' }}">
-        <input type="hidden" name="next" value="{{ current_back() }}">
-        <button type="submit" class="btn{{ ' btn-quiet' if is_pinned else '' }}"
-                aria-label="{{ 'Unpin ' if is_pinned else 'Pin ' }}{{ outlet.name }}{{ '' if is_pinned else ' to menu' }}"
-                {% if not is_pinned and pinned_count >= pinned_max %}disabled aria-describedby="source-limit"{% endif %}>
-            {{ 'Unpin' if is_pinned else 'Pin to menu' }}
-        </button>
-    </form>
 </li>
 {% endmacro %}
 
 {% block body %}
 <main class="app-main narrow sources-page">
-    {% include '_flashes.html' %}
+    <div id="source-flashes">{% include '_flashes.html' %}</div>
     <header class="page-head page-head-row">
         <div>
             <h1>Sources</h1>
             <p>Keep your outlets close. Pin a source to the menu, then open its stories, newest first.</p>
             <p>Your pins are shared with iOS when you use the same account.</p>
         </div>
-        <span class="source-count">{{ pinned_count }} of {{ pinned_max }} pinned</span>
+        <span class="source-count" id="source-count">{{ pinned_count }} of {{ pinned_max }} pinned</span>
     </header>
 
-    <form class="source-search" method="get" action="{{ url_for('reader_sources.index') }}" role="search" aria-label="Find a source">
+    {#- One box: icon, field and clear button. It filters as you type
+        (static/js/reader_sources.js); Enter or a browser without scripts
+        reloads the page with ?q= instead. -#}
+    <form class="source-search" id="source-search" method="get" action="{{ url_for('reader_sources.index') }}" role="search" aria-label="Find a source">
         <label class="visually-hidden" for="source-query">Find an outlet</label>
         {{ icon('search') }}
         <input id="source-query" type="search" name="q" value="{{ q }}" maxlength="80" placeholder="Find an outlet" autocomplete="off">
-        {% if q %}<a class="source-clear" href="{{ url_for('reader_sources.index') }}" aria-label="Clear source search">{{ icon('x') }}</a>{% endif %}
-        <button class="btn" type="submit">Search</button>
+        <a class="source-clear" href="{{ url_for('reader_sources.index') }}" aria-label="Clear source search"{% if not q %} hidden{% endif %}>{{ icon('x') }}</a>
     </form>
 
+    <div id="source-live">
     {% if pinned_count >= pinned_max %}
     <p class="source-limit" id="source-limit" role="status">All {{ pinned_max }} places are filled. Unpin a source to make room for another.</p>
     {% endif %}
@@ -66,7 +75,7 @@
         {% else %}
         <div class="source-empty panel">
             <h3>Your sources start here</h3>
-            <p>Find an outlet below and choose “Pin to menu”. Each source gets a shortcut to its own story feed.</p>
+            <p>Find an outlet below and press its pin. Each source gets a shortcut to its own story feed.</p>
         </div>
         {% endif %}
     </section>
@@ -93,5 +102,6 @@
         </div>
         {% endif %}
     </section>
+    </div>
 </main>
 {% endblock %}

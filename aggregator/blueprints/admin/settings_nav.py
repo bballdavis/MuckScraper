@@ -46,6 +46,7 @@ SETTINGS_SECTIONS = [
     ("Pipeline", [
         ("tasks", "Tasks", "admin.tasks_page", None, True),
         ("schedule", "Run schedule", "admin.pipeline_schedule_page", None, False),
+        ("fetch", "Fetch articles", "admin.fetch_page", None, False),
     ]),
 ]
 

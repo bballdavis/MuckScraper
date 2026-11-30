@@ -6,5 +6,5 @@ from alembic.script import ScriptDirectory
 def test_saved_settings_migration_is_the_single_head():
     root = Path(__file__).resolve().parents[1]
     script = ScriptDirectory(str(root/'migrations'))
-    assert script.get_heads() == ['d9f2b5a8c3e7']
+    assert script.get_heads() == ['a4c7e1b9d2f6']
     assert script.get_revision('d3b8f6a1e2c9').down_revision == 'a8d3e6f1c2b7'
