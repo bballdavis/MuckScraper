@@ -58,6 +58,45 @@ class HeadlineWhyTests(unittest.TestCase):
         self.assertEqual(short_why("controversial", self._entry(opeds=(0, False))), "Both sides")
 
 
+class BuiltRankingCacheTests(unittest.TestCase):
+    """headline_views.build(max_age=) keeps a ranking for a few seconds."""
+
+    def setUp(self):
+        from aggregator import headline_views
+        headline_views.clear_built()
+        self.addCleanup(headline_views.clear_built)
+
+    def test_reuses_a_recent_ranking_per_topic_and_reader(self):
+        from aggregator import headline_views
+        with mock.patch.object(headline_views, "_build", side_effect=lambda *a: object()) as build:
+            first = headline_views.build(user_id=1, max_age=45)
+            self.assertIs(headline_views.build(user_id=1, max_age=45), first)
+            self.assertEqual(build.call_count, 1)
+            self.assertIsNot(headline_views.build(user_id=2, max_age=45), first)
+            self.assertIsNot(headline_views.build(user_id=1, topic_id=3, max_age=45), first)
+            self.assertEqual(build.call_count, 3)
+
+    def test_builds_fresh_without_max_age_or_with_hidden_ids_or_a_set_time(self):
+        from aggregator import headline_views
+        with mock.patch.object(headline_views, "_build", side_effect=lambda *a: object()) as build:
+            headline_views.build(user_id=1)
+            headline_views.build(user_id=1)
+            headline_views.build(user_id=1, hidden_ids={5}, max_age=45)
+            headline_views.build(user_id=1, now=datetime(2026, 1, 1), max_age=45)
+            self.assertEqual(build.call_count, 4)
+            headline_views.build(user_id=1, max_age=45)
+            headline_views.build(user_id=1, max_age=45)
+            self.assertEqual(build.call_count, 5)
+
+    def test_an_old_ranking_is_built_again(self):
+        from aggregator import headline_views
+        with mock.patch.object(headline_views, "_build", side_effect=lambda *a: object()) as build, \
+                mock.patch.object(headline_views.time, "monotonic", side_effect=[100.0, 200.0]):
+            first = headline_views.build(user_id=1, max_age=45)
+            self.assertIsNot(headline_views.build(user_id=1, max_age=45), first)
+            self.assertEqual(build.call_count, 2)
+
+
 class ArrivalsTests(unittest.TestCase):
     """Trending's 12-hour chart on the phone (headline_views.arrivals)."""
 
@@ -217,6 +256,9 @@ class ApiEndToEndTests(unittest.TestCase):
         # Every test pairs at least one device; start each with fresh counts.
         db.session.execute(db.text("DELETE FROM api_rate_counters"))
         db.session.commit()
+        # The headlines ranking is kept for a few seconds between requests.
+        from aggregator import headline_views
+        headline_views.clear_built()
 
     def tearDown(self):
         from aggregator import db

@@ -20,6 +20,8 @@ is the article's score, else its outlet's, like story_rank.
 Each section (topic) has the same three views of its own stories:
 build(topic_id=) keeps the stories tagged with that topic.
 """
+import threading
+import time
 from collections import namedtuple
 from datetime import datetime, timedelta
 
@@ -133,11 +135,48 @@ def controversy_score(row, gap, opeds, now):
     return base * 0.5 ** (age_hours / CONTROVERSY_HALF_LIFE_HOURS)
 
 
-def build(now=None, hidden_ids=frozenset(), topic_id=None, user_id=None):
+# Built rankings kept for `max_age` seconds, by (topic, reader). Building
+# one scans two days of articles and compares both sides' embeddings, and an
+# app opening fetches Headlines and a section or two at once; the ranking
+# only moves as articles arrive, a few times an hour. Per worker process.
+_built = {}
+_built_lock = threading.Lock()
+_BUILT_LIMIT = 64
+
+
+def build(now=None, hidden_ids=frozenset(), topic_id=None, user_id=None, max_age=0):
     """{view: [Entry]} for all three views, in display order, leaving out
     `hidden_ids` (stories the reader marked read). With topic_id, only that
     section's stories. user_id picks whose boosted outlets count (None: the
-    admin's list)."""
+    admin's list). With max_age (seconds), a ranking built that recently for
+    the same topic and reader is returned as it was, and a fresh one is kept;
+    it needs `hidden_ids` empty, since those differ by reader's request."""
+    if not max_age or hidden_ids or now is not None:
+        return _build(now, hidden_ids, topic_id, user_id)
+    key = (topic_id, user_id)
+    clock = time.monotonic()
+    with _built_lock:
+        hit = _built.get(key)
+        if hit and clock - hit[0] < max_age:
+            return hit[1]
+    result = _build(None, hidden_ids, topic_id, user_id)
+    with _built_lock:
+        if len(_built) >= _BUILT_LIMIT:
+            for stale in [k for k, (at, _) in _built.items() if clock - at >= max_age]:
+                del _built[stale]
+            if len(_built) >= _BUILT_LIMIT:
+                _built.clear()
+        _built[key] = (clock, result)
+    return result
+
+
+def clear_built():
+    """Forgets every kept ranking (tests; a change that must show at once)."""
+    with _built_lock:
+        _built.clear()
+
+
+def _build(now, hidden_ids, topic_id, user_id):
     now = now or datetime.utcnow()
     rows = [r for r in _signal_rows(active_since=now - timedelta(hours=CONTROVERSIAL_WINDOW_HOURS), now=now)
             if r.story_id not in hidden_ids]

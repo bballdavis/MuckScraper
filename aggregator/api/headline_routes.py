@@ -17,6 +17,12 @@ from .params import MAX_PAGE_SIZE, cursor, enum, integer, query_args, text as te
 from .routes import DEFAULT_PAGE_SIZE, _page
 
 
+# How long a built ranking is reused (headline_views.build). Opening the app
+# fetches Headlines and then later pages and sections from the same ranking;
+# a minute is under the time new articles take to move it.
+BUILT_MAX_AGE = 45
+
+
 def _card(story, view, now):
     entry = story.rank_entry
     newest = min(entry.signals.newest, now) if entry.signals.newest else None
@@ -53,7 +59,7 @@ def headlines():
         topic_id = topic.id
 
     now = datetime.utcnow()
-    built = headline_views.build(now=now, topic_id=topic_id, user_id=g.user.id)
+    built = headline_views.build(topic_id=topic_id, user_id=g.user.id, max_age=BUILT_MAX_AGE)
     shown = {key: [e for e in entries if e.story_id not in read_ids] for key, entries in built.items()}
     stories = headline_views.load_stories(shown[view][offset:offset + limit + 1])
     return jsonify({
