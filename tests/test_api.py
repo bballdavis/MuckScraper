@@ -88,6 +88,28 @@ class BuiltRankingCacheTests(unittest.TestCase):
             headline_views.build(user_id=1, max_age=45)
             self.assertEqual(build.call_count, 5)
 
+    def test_framing_gaps_are_kept_while_coverage_looks_the_same(self):
+        from types import SimpleNamespace
+        from aggregator import headline_views
+        row = SimpleNamespace(story_id=7, outlets=4, left=2, right=2, newest=datetime(2026, 1, 1))
+        with mock.patch.object(headline_views, "framing_gaps", return_value={7: 0.2}) as gaps:
+            self.assertEqual(headline_views._kept_framing_gaps([row]), {7: 0.2})
+            self.assertEqual(headline_views._kept_framing_gaps([row]), {7: 0.2})
+            self.assertEqual(gaps.call_count, 1)
+            # A new article (a later newest, another outlet) works it out again.
+            newer = SimpleNamespace(story_id=7, outlets=5, left=2, right=3, newest=datetime(2026, 1, 2))
+            headline_views._kept_framing_gaps([newer])
+            self.assertEqual(gaps.call_count, 2)
+
+    def test_a_story_with_no_gap_is_kept_as_having_none(self):
+        from types import SimpleNamespace
+        from aggregator import headline_views
+        row = SimpleNamespace(story_id=8, outlets=4, left=2, right=2, newest=None)
+        with mock.patch.object(headline_views, "framing_gaps", return_value={}) as gaps:
+            self.assertEqual(headline_views._kept_framing_gaps([row]), {})
+            self.assertEqual(headline_views._kept_framing_gaps([row]), {})
+            self.assertEqual(gaps.call_count, 1)
+
     def test_an_old_ranking_is_built_again(self):
         from aggregator import headline_views
         with mock.patch.object(headline_views, "_build", side_effect=lambda *a: object()) as build, \

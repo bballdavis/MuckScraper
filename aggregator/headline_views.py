@@ -108,6 +108,43 @@ def framing_gaps(story_ids):
     return gaps
 
 
+# Each story's framing gap, kept for GAP_KEEP_SECONDS while its coverage looks
+# the same (outlets per side and newest article). It is most of what a
+# ranking costs: every article's embedding of every both-sided story is read
+# and averaged, and it moves only as articles arrive. Per worker process.
+GAP_KEEP_SECONDS = 15 * 60
+_gap_keep = {}
+_GAP_KEEP_LIMIT = 4000
+
+
+def _kept_framing_gaps(rows):
+    """framing_gaps for the signal `rows`' stories, working out only the ones
+    not kept."""
+    clock = time.monotonic()
+    gaps, missing = {}, []
+    with _built_lock:
+        for r in rows:
+            kept = _gap_keep.get(r.story_id)
+            sign = (r.outlets, r.left, r.right, r.newest)
+            if kept and kept[1] == sign and clock - kept[0] < GAP_KEEP_SECONDS:
+                if kept[2] is not None:
+                    gaps[r.story_id] = kept[2]
+            else:
+                missing.append(r)
+    if missing:
+        fresh = framing_gaps([r.story_id for r in missing])
+        gaps.update(fresh)
+        with _built_lock:
+            if len(_gap_keep) >= _GAP_KEEP_LIMIT:
+                for sid in [k for k, v in _gap_keep.items() if clock - v[0] >= GAP_KEEP_SECONDS]:
+                    del _gap_keep[sid]
+                if len(_gap_keep) >= _GAP_KEEP_LIMIT:
+                    _gap_keep.clear()
+            for r in missing:
+                _gap_keep[r.story_id] = (clock, (r.outlets, r.left, r.right, r.newest), fresh.get(r.story_id))
+    return gaps
+
+
 def opinion_counts(story_ids):
     """{story_id: (columns, from both sides)} for linked op-eds."""
     if not story_ids:
@@ -174,6 +211,7 @@ def clear_built():
     """Forgets every kept ranking (tests; a change that must show at once)."""
     with _built_lock:
         _built.clear()
+        _gap_keep.clear()
 
 
 def _build(now, hidden_ids, topic_id, user_id):
@@ -200,7 +238,7 @@ def _build(now, hidden_ids, topic_id, user_id):
 
     both = [r for r in rows if r.left >= CONTROVERSIAL_MIN_PER_SIDE and r.right >= CONTROVERSIAL_MIN_PER_SIDE]
     ids = [r.story_id for r in both]
-    gaps, opeds = framing_gaps(ids), opinion_counts(ids)
+    gaps, opeds = _kept_framing_gaps(both), opinion_counts(ids)
     controversial = []
     for r in both:
         gap, columns = gaps.get(r.story_id), opeds.get(r.story_id, (0, False))
