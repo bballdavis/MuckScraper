@@ -20,6 +20,8 @@ is the article's score, else its outlet's, like story_rank.
 Each section (topic) has the same three views of its own stories:
 build(topic_id=) keeps the stories tagged with that topic.
 """
+import threading
+import time
 from collections import namedtuple
 from datetime import datetime, timedelta
 
@@ -106,6 +108,43 @@ def framing_gaps(story_ids):
     return gaps
 
 
+# Each story's framing gap, kept for GAP_KEEP_SECONDS while its coverage looks
+# the same (outlets per side and newest article). It is most of what a
+# ranking costs: every article's embedding of every both-sided story is read
+# and averaged, and it moves only as articles arrive. Per worker process.
+GAP_KEEP_SECONDS = 15 * 60
+_gap_keep = {}
+_GAP_KEEP_LIMIT = 4000
+
+
+def _kept_framing_gaps(rows):
+    """framing_gaps for the signal `rows`' stories, working out only the ones
+    not kept."""
+    clock = time.monotonic()
+    gaps, missing = {}, []
+    with _built_lock:
+        for r in rows:
+            kept = _gap_keep.get(r.story_id)
+            sign = (r.outlets, r.left, r.right, r.newest)
+            if kept and kept[1] == sign and clock - kept[0] < GAP_KEEP_SECONDS:
+                if kept[2] is not None:
+                    gaps[r.story_id] = kept[2]
+            else:
+                missing.append(r)
+    if missing:
+        fresh = framing_gaps([r.story_id for r in missing])
+        gaps.update(fresh)
+        with _built_lock:
+            if len(_gap_keep) >= _GAP_KEEP_LIMIT:
+                for sid in [k for k, v in _gap_keep.items() if clock - v[0] >= GAP_KEEP_SECONDS]:
+                    del _gap_keep[sid]
+                if len(_gap_keep) >= _GAP_KEEP_LIMIT:
+                    _gap_keep.clear()
+            for r in missing:
+                _gap_keep[r.story_id] = (clock, (r.outlets, r.left, r.right, r.newest), fresh.get(r.story_id))
+    return gaps
+
+
 def opinion_counts(story_ids):
     """{story_id: (columns, from both sides)} for linked op-eds."""
     if not story_ids:
@@ -133,11 +172,49 @@ def controversy_score(row, gap, opeds, now):
     return base * 0.5 ** (age_hours / CONTROVERSY_HALF_LIFE_HOURS)
 
 
-def build(now=None, hidden_ids=frozenset(), topic_id=None, user_id=None):
+# Built rankings kept for `max_age` seconds, by (topic, reader). Building
+# one scans two days of articles and compares both sides' embeddings, and an
+# app opening fetches Headlines and a section or two at once; the ranking
+# only moves as articles arrive, a few times an hour. Per worker process.
+_built = {}
+_built_lock = threading.Lock()
+_BUILT_LIMIT = 64
+
+
+def build(now=None, hidden_ids=frozenset(), topic_id=None, user_id=None, max_age=0):
     """{view: [Entry]} for all three views, in display order, leaving out
     `hidden_ids` (stories the reader marked read). With topic_id, only that
     section's stories. user_id picks whose boosted outlets count (None: the
-    admin's list)."""
+    admin's list). With max_age (seconds), a ranking built that recently for
+    the same topic and reader is returned as it was, and a fresh one is kept;
+    it needs `hidden_ids` empty, since those differ by reader's request."""
+    if not max_age or hidden_ids or now is not None:
+        return _build(now, hidden_ids, topic_id, user_id)
+    key = (topic_id, user_id)
+    clock = time.monotonic()
+    with _built_lock:
+        hit = _built.get(key)
+        if hit and clock - hit[0] < max_age:
+            return hit[1]
+    result = _build(None, hidden_ids, topic_id, user_id)
+    with _built_lock:
+        if len(_built) >= _BUILT_LIMIT:
+            for stale in [k for k, (at, _) in _built.items() if clock - at >= max_age]:
+                del _built[stale]
+            if len(_built) >= _BUILT_LIMIT:
+                _built.clear()
+        _built[key] = (clock, result)
+    return result
+
+
+def clear_built():
+    """Forgets every kept ranking (tests; a change that must show at once)."""
+    with _built_lock:
+        _built.clear()
+        _gap_keep.clear()
+
+
+def _build(now, hidden_ids, topic_id, user_id):
     now = now or datetime.utcnow()
     rows = [r for r in _signal_rows(active_since=now - timedelta(hours=CONTROVERSIAL_WINDOW_HOURS), now=now)
             if r.story_id not in hidden_ids]
@@ -161,7 +238,7 @@ def build(now=None, hidden_ids=frozenset(), topic_id=None, user_id=None):
 
     both = [r for r in rows if r.left >= CONTROVERSIAL_MIN_PER_SIDE and r.right >= CONTROVERSIAL_MIN_PER_SIDE]
     ids = [r.story_id for r in both]
-    gaps, opeds = framing_gaps(ids), opinion_counts(ids)
+    gaps, opeds = _kept_framing_gaps(both), opinion_counts(ids)
     controversial = []
     for r in both:
         gap, columns = gaps.get(r.story_id), opeds.get(r.story_id, (0, False))
