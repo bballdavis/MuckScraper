@@ -3,7 +3,6 @@
 
 import requests
 from bs4 import BeautifulSoup
-import bleach
 import os
 import logging
 from difflib import SequenceMatcher

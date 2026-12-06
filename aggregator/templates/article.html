@@ -321,6 +321,7 @@
         {% set lean = article.bias_score if article.bias_score is not none else (article.outlet.bias_score if article.outlet else none) %}
         {% call title_meta() %}
             {{ meta_item('Source', (article.outlet.name|e ~ outlet_flag(article.outlet))|safe if article.outlet else 'Unknown') }}
+            {% if article.author %}{{ meta_item('By', article.author) }}{% endif %}
             {{ meta_item('Published', when=article.date) }}
             {% if article.last_updated and article.last_updated != article.date %}{{ meta_item('Last updated', when=article.last_updated) }}{% endif %}
             <span class="tm-chips">
@@ -427,20 +428,6 @@
 
 <script>
     {% include 'sidebar_script.html' %}
-
-    function applyTheme(theme) {
-        document.documentElement.setAttribute('data-theme', theme);
-    }
-
-    function toggleTheme() {
-        const current = document.documentElement.getAttribute('data-theme');
-        const next = current === 'dark' ? 'light' : 'dark';
-        localStorage.setItem('muckscraper-theme', next);
-        applyTheme(next);
-    }
-
-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
-    applyTheme(savedTheme);
 </script>
 
 <script src="{{ url_for('static', filename='js/local_time.js') }}" data-timezone="{{ config['DISPLAY_TIMEZONE'] }}"></script>
