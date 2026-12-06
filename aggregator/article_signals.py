@@ -112,23 +112,31 @@ BETTING_TITLE_PATTERNS = (
     re.compile(r"\bfaab\b", re.IGNORECASE),
 )
 
-# Prediction-market and gambling filler: "Kalshi odds"
-# and "Polymarket traders say" pieces that restate a market's prices as news,
-# sportsbook and casino affiliate promos, and sweepstakes-casino roundups.
-# These reached the Breaking bar and headline-only stories. Same rule as the
-# tipster patterns above: phrases, never a bare brand, so reporting *about*
-# the companies ("Kalshi sues Nevada regulators", "CFTC approves Polymarket's
-# return") still passes. Not yet checked against the stored corpus; the
-# Blocklist page can add a bare "kalshi" title block if this is too narrow.
+# Prediction-market and gambling filler: "Kalshi odds" and "Polymarket traders
+# say" pieces that restate a market's prices as news, sportsbook and casino
+# affiliate promos, and sweepstakes-casino roundups. Same rule as the tipster
+# patterns above: phrases, never a bare brand, so reporting *about* the
+# companies ("Kalshi sues Nevada regulators", "CFTC approves Polymarket's
+# return") still passes. Not checked against a stored corpus; the ingestion
+# blocks page can add a bare "kalshi" title block if this is too narrow.
 PREDICTION_MARKETS = r"(?:kalshi|polymarket|prizepicks|predictit)"
 SPORTSBOOKS = (r"(?:draftkings|fanduel|betmgm|bet365|caesars sportsbook|fanatics sportsbook"
                r"|espn bet|hard rock bet|underdog fantasy|betrivers|bally bet)")
 GAMBLING_TITLE_PATTERNS = (
-    # "Kalshi odds for the Fed", "Polymarket traders give Trump 60%",
-    # "Kalshi predicts...", "Kalshi market shows..."
+    # "Kalshi odds for the Fed", "Kalshi bettors...", "Kalshi forecasts...",
+    # "Kalshi market shows...". The brand followed by users, traders, predict(s)
+    # or prediction is left out on purpose: news uses those too ("Kalshi Users
+    # Under 21 Lost $8.9 Million", "How well did Kalshi predict the midterms?").
     re.compile(
-        rf"\b{PREDICTION_MARKETS}(?:['\u2019]s)?\s+(?:odds|traders?|bettors?|users?|predicts?|predictions?"
-        r"|forecasts?|markets?\s+(?:says?|shows?|gives?|puts?|sees?|predicts?))\b",
+        rf"\b{PREDICTION_MARKETS}(?:['\u2019]s)?\s+(?:odds|bettors?|forecasts?"
+        r"|markets?\s+(?:says?|shows?|gives?|puts?|sees?|predicts?))\b",
+        re.IGNORECASE,
+    ),
+    # "Kalshi traders see high odds that...", "Polymarket users put the chance
+    # at 60%": traders or users only count when the title goes on to quote odds.
+    re.compile(
+        rf"\b{PREDICTION_MARKETS}(?:['\u2019]s)?\s+(?:traders?|users?|bettors?)\s+"
+        r"(?:see|give|put|expect|price|bet on)\b[^.?!]{0,40}\b(?:odds|chances?|probability)\b",
         re.IGNORECASE,
     ),
     # "...odds on Kalshi", "...according to Polymarket", "bettors on Kalshi"

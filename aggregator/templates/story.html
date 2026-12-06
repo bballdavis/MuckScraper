@@ -422,6 +422,7 @@
                     <div class="article-main">
                         <div class="article-meta">
                             <span class="article-outlet">{{ article.outlet.name }}</span>{{ outlet_flag(article.outlet) }}
+                            {% if article.author %}<span class="article-byline">{{ article.author }}</span>{% endif %}
                             <span class="local-date" data-utc="{{ article.date.isoformat() }}Z">{{ article.date|relative_time }}</span>
                             {% call grade_pill(article.outlet) %}{{ outlet_bias_tag(article.outlet, unrated=false) }}{% endcall %}
                         </div>
@@ -456,20 +457,6 @@
 
 <script>
     {% include 'sidebar_script.html' %}
-
-    function applyTheme(theme) {
-        document.documentElement.setAttribute('data-theme', theme);
-    }
-
-    function toggleTheme() {
-        const current = document.documentElement.getAttribute('data-theme');
-        const next = current === 'dark' ? 'light' : 'dark';
-        localStorage.setItem('muckscraper-theme', next);
-        applyTheme(next);
-    }
-
-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
-    applyTheme(savedTheme);
 </script>
 
 <script src="{{ url_for('static', filename='js/local_time.js') }}" data-timezone="{{ config['DISPLAY_TIMEZONE'] }}"></script>

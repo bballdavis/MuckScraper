@@ -53,10 +53,10 @@ def public_or_login(view):
 
 
 def public_or_login_fragment(view):
-    """public_or_login for a fragment a page fetches in the background. The login
-    redirect would be followed by fetch() and come back as a 200 login page,
-    which the page would insert as content; a 401 lets the page send the
-    browser to login itself."""
+    """public_or_login for a response a page fetches in the background. The
+    login redirect would be followed by fetch() and come back as a 200 login
+    page, which a script can't tell from the data it asked for; a 401 lets the
+    page send the browser to the login page itself."""
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not current_user.is_authenticated and not public_read_enabled():

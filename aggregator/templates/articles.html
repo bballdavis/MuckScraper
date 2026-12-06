@@ -230,22 +230,6 @@
 
 
 <script>
-    // ── Theme ──
-    function applyTheme(theme) {
-        document.documentElement.setAttribute('data-theme', theme);
-    }
-
-    function toggleTheme() {
-        const current = document.documentElement.getAttribute('data-theme');
-        const next = current === 'dark' ? 'light' : 'dark';
-        localStorage.setItem('muckscraper-theme', next);
-        applyTheme(next);
-    }
-
-    // Apply saved theme on load
-    const savedTheme = localStorage.getItem('muckscraper-theme') || 'light';
-    applyTheme(savedTheme);
-
     {% include 'sidebar_script.html' %}
 
     {% include '_ai_task_script.html' %}
