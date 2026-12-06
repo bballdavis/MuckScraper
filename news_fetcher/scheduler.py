@@ -33,6 +33,8 @@ from news_fetcher import backfill, llm_client, nyt_api, pipeline_run
 from datetime import datetime, timedelta, timezone
 import logging
 import sys
+import threading
+import time
 import os
 import requests
 import json
@@ -1326,6 +1328,63 @@ def start_pipeline(run_full_pipeline):
     with app.app_context():
         run_id = pipeline_run.start(task_id, run_full_pipeline, new_run_metrics(run_full_pipeline))
         return {"run_id": run_id} if run_id else {"skipped": "previous run still going"}
+# How long a startup catch-up run waits for the model box to wake (a cold boot
+# answered in ~44 s on 2026-10-16; the chat server loads ~20 s after Ollama).
+STARTUP_WAKE_WAIT_SECONDS = 300
+
+
+def wake_model_box_for_startup_run(wait_seconds=STARTUP_WAKE_WAIT_SECONDS,
+                                   sleep=time.sleep, clock=time.monotonic):
+    """Wake the model box before a startup catch-up run. The scheduled runs
+    are woken beforehand by an outside job (n8n); a catch-up run after a
+    restart between runs was not, so on 2026-12-04 a 01:12 catch-up ran with
+    the box off and stored 343 articles with no embeddings or topics.
+
+    Sends Wake-on-LAN to OLLAMA_MAC and waits until the quality-tier model
+    answers, resending every 15 s. Returns True when it answers, False on
+    timeout (the run still goes ahead and fails fast, as before), None when no
+    OLLAMA_MAC is configured."""
+    mac = os.environ.get("OLLAMA_MAC", "").strip()
+    if not mac:
+        return None
+    with app.app_context():
+        if llm_client.check_llm_status(llm_client.TIER_QUALITY):
+            return True
+        logging.info("[Startup] Waking the model box before the catch-up run ...")
+        deadline = clock() + wait_seconds
+        while True:
+            try:
+                import wakeonlan
+                wakeonlan.send_magic_packet(mac)
+            except Exception as e:   # not fatal: the status check decides
+                logging.warning(f"[Startup] Wake-on-LAN failed: {e}")
+            if llm_client.check_llm_status(llm_client.TIER_QUALITY):
+                logging.info("[Startup] Model box is answering.")
+                return True
+            if clock() > deadline:
+                logging.warning(
+                    f"[Startup] Model box not answering after {wait_seconds} s; "
+                    "running the catch-up anyway.")
+                return False
+            sleep(15)
+
+
+def one_run_at_a_time(run):
+    """Wrap `run` so a call that comes while another is still going returns at
+    once instead of running alongside it. The scheduler's job threads share
+    one wrapped pipeline run."""
+    lock = threading.Lock()
+
+    def guarded(*args, **kwargs):
+        if not lock.acquire(blocking=False):
+            logging.info("Skipping a pipeline run: the previous one is still going.")
+            return None
+        try:
+            return run(*args, **kwargs)
+        finally:
+            lock.release()
+
+    return guarded
 
 
 if __name__ == "__main__":
@@ -1397,8 +1456,17 @@ if __name__ == "__main__":
 
     scheduler = BlockingScheduler()
     if startup_fetch:
+        start_run = pipeline_starter(startup_full)
+
+        def startup_run():
+            # A catch-up run after a restart is not preceded by the outside
+            # wake job the scheduled hours get (2026-12-04: it ran with the
+            # model box off), so wake the box first.
+            wake_model_box_for_startup_run()
+            start_run()
+
         scheduler.add_job(
-            pipeline_starter(startup_full),
+            startup_run,
             trigger="date",
             run_date=datetime.now(timezone.utc),
             id="pipeline_startup",

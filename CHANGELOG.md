@@ -23,6 +23,15 @@ All notable changes to MuckScraper are documented here.
   white one (`outlets.logo_tone`, new migration).
 
 ### Added
+- **Op/Ed bylines.** Op/Ed pieces keep their columnist's name from the feed (or
+  from the page when the feed has none) and show it on the Op/Ed pages. Article
+  and story pages show the byline too, and bylines read better: wire credits and
+  job titles after a name are dropped, agencies and user names are not taken for
+  a person, and a long list of names ends "and others". New nullable column
+  `opinion_pieces.author` (migration `e1b5a8c3d7f2`).
+- **A catch-up run after a restart wakes the model box first** (when
+  `OLLAMA_MAC` is set): a restart between scheduled runs started the run with
+  the box off, and it stored articles with no embeddings or topics.
 - **Catch up story topics.** `python -m news_fetcher.refresh_story_topics`
   recomputes the topics of recent stories from their articles (`--dry-run` to
   count first, `--days N`, `--all`). Stories that piled up topics before
